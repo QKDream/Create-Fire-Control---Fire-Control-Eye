@@ -299,6 +299,18 @@ public final class CompatScanner {
          for (Entity var16 : MathematicalMissileManager.missiles(var12)) {
             var6++;
             if (var16 != null && !var16.isRemoved()) {
+               boolean owned;
+               try {
+                  owned = MathematicalMissileManager.contains(var16);
+               } catch (Throwable ignored) {
+                  owned = true;
+               }
+               if (!owned) {
+                  FireControlCompat.LOGGER.info(
+                        "math contact: round={} alive={} injected=false reason=not-owned",
+                        var16.getUUID(), var16.isAlive());
+                  continue;
+               }
                UUID var17 = var16.getUUID();
                if (var17 != null) {
                   Vec3 var18 = var16.position();
@@ -313,6 +325,8 @@ public final class CompatScanner {
                         var1.add(new RadarContact(var17, var18, var20, var19, Set.of(), true));
                         var2.add(var17);
                         var7++;
+                        FireControlCompat.LOGGER.info("math contact: round={} alive={} injected=true",
+                              var17, var16.isAlive());
                      }
                   }
                }

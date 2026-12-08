@@ -160,7 +160,6 @@
     "AircraftWeaponTypeLabelMixin",
     "GroundWeaponLabelMixin",
     "RwrCallsignMixin",
-    "AircraftRadarOffHudMixin",
     "TvCameraForwardMixin",
     "YuushyaShowBlockScreenMixin",
     "AircraftWeaponHudNameMixin",

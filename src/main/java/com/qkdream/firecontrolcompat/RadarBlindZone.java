@@ -92,7 +92,8 @@ public final class RadarBlindZone {
     public static final double BLIND_START_DISTANCE = 2000.0D;
 
     /** 正好在 {@link #BLIND_START_DISTANCE} 处需要的高度，格。 */
-    public static final double BLIND_HEIGHT_AT_2000 = 20.0D;
+    /** 2000 格处的地平线遮挡高度（1.80 修正：20 → 80，3200 格⇒约 205 格）。 */
+    public static final double BLIND_HEIGHT_AT_2000 = 80.0D;
 
     /**
      * 高度随距离的增长率：{@code need = 20 * (d/2000) ^ growth}。
@@ -107,7 +108,8 @@ public final class RadarBlindZone {
      *
      * <p>0.6 = 架高 100 格抵掉 60 格，刚好越过 3200 格处的 51.2 格门槛（见类注释）。</p>
      */
-    public static final double RADAR_HEIGHT_RELIEF = 0.6D;
+    /** 雷达架高对盲区的抵消系数（1.80 修正：0.6 → 0.2，架高不再轻易抹掉盲区）。 */
+    public static final double RADAR_HEIGHT_RELIEF = 0.2D;
 
     /** 高度比较的容差，避免"正好等于门槛"的目标因为浮点抖动被剔掉。 */
     private static final double ALTITUDE_EPSILON = 1.0E-6D;
@@ -547,12 +549,12 @@ public final class RadarBlindZone {
             this.logged++;
             this.stamp();
             FireControlCompat.LOGGER.info(
-                    "lowalt-blind: scope={} target={} alt={} range={} need={} radarY={} floor={} expr={}" + " hidden={} kind={} reason={}",
+                    "lowalt-blind: scope={} target={} alt={} range={} need={} radarY={} floor={} cmp={} reason={}",
                     this.kind,
                     id == null ? "-" : id.toString(),
                     Double.isFinite(lowest) ? format(lowest) : "-",
                     format(distance), format(need), format(this.origin.y), format(this.lastFloor),
-                    "groundY+need-radarH*relief", blind, kind, reason);
+                    blind, reason, kind);
             FireControlCompat.LOGGER.info(
                     "radar blind: dist={} need-h={} target-y={} target-ground={} floor={} radar-h={}"
                             + " visible={} cut={} class={} reason={} scope={}",

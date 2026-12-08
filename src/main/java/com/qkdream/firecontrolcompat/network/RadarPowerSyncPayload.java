@@ -42,12 +42,7 @@ public record RadarPowerSyncPayload(boolean on) implements CustomPacketPayload {
     }
 
     public static void handleClient(RadarPowerSyncPayload payload, IPayloadContext context) {
-        context.enqueueWork(() -> {
-            RadarPowerState.accept(payload.on);
-            // 1.80：ECM 跟随同一套绑定（无线红石信号 / 两种遥控器）。雷达电源信号一变，
-            // ECM 同步开/关，日志里写明 source=signal。
-            com.qkdream.firecontrolcompat.client.EcmState.setFromSignal(payload.on);
-        });
+        context.enqueueWork(() -> RadarPowerState.accept(payload.on));
     }
 
     @Override

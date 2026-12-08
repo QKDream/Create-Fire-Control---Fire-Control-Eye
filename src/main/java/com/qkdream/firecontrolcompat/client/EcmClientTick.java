@@ -40,8 +40,6 @@ public final class EcmClientTick {
     public static void onClientTick(ClientTickEvent.Post event) {
         try {
             aliveLine();
-            // 1.80：J 键整段移除（含 raw 轮询与 mapping 消费）。ECM 状态只由服务器按
-            // 雷达开关同款绑定（无线红石 / 两种遥控器）同步过来，见 EcmState.setFromSignal。
             EcmState.tick();
             stateLine();
         } catch (Throwable failure) {

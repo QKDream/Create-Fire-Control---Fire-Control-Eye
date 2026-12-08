@@ -40,6 +40,7 @@ public final class EsmJammer {
 
     /** 每台计算机上一次打过日志的绑定状态，避免每 tick 一行。 */
     private static final Map<BlockPos, Boolean> LOGGED = new ConcurrentHashMap<>();
+    private static final Map<BlockPos, Long> LEDGER_AT = new ConcurrentHashMap<>();
 
     private EsmJammer() {
     }
@@ -141,6 +142,16 @@ public final class EsmJammer {
     public static boolean bound(StabilizerControllerBlockEntity controller) {
         BlockPos pod = podFor(controller);
         boolean bound = pod != null;
+        if (controller != null) {
+            BlockPos key = controller.getBlockPos();
+            Long last = LEDGER_AT.get(key);
+            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            if (last == null || now - last >= 200L) {
+                LEDGER_AT.put(key, now);
+                FireControlCompat.LOGGER.info("esm: bindings controller={} pod={}",
+                        key.toShortString(), pod == null ? "none" : pod.toShortString());
+            }
+        }
         if (controller != null) {
             BlockPos key = controller.getBlockPos();
             Boolean previous = LOGGED.get(key);

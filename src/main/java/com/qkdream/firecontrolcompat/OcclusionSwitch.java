@@ -22,10 +22,22 @@ import java.util.List;
  * than none, because the crew re-types it every session and cannot tell whether the game respects
  * it.</p>
  *
- * <p>Default is on, so an install with no config line at all behaves exactly like every build
- * before this one.  Written key:</p>
+ * <h2>Default is off (1.80)</h2>
+ *
+ * <p>It used to be on, on the argument that an install with no config line should behave like every
+ * build before the switch existed. The field reports ended that argument: the terrain screen was
+ * the most expensive thing a radar did (a 3200-block ray measured at 0.55 s, max 8.09 s, in the
+ * 1.80 TPS report), and a screen nobody asked for must not be the reason a server stutters. So a
+ * fresh install now behaves like {@code occlusionEnabled=off}. Turning it on is one command, and
+ * what it then runs is the upstream engine (see {@link RadarTerrain}), not our own rays.</p>
+ *
+ * <p>Written key:</p>
  *
  * <pre>occlusionEnabled=on|off</pre>
+ *
+ * <p>The line this switch prints, on start-up and on every change:</p>
+ *
+ * <pre>occlusion: default=off source=&lt;config|command&gt; enabled=&lt;bool&gt;</pre>
  */
 public final class OcclusionSwitch {
 
@@ -38,14 +50,11 @@ public final class OcclusionSwitch {
     /** {@link #KEY} lower-cased and space-free, as every reader in this mod matches lines. */
     private static final String LOWER_KEY = "occlusionenabled";
 
-    /** Whether the screen may run; on unless the config or the command says off. */
+    /** Whether the screen may run; off unless the config or the command says on. */
     private static volatile boolean enabled = readConfig();
 
     /** Whether the command (rather than the file) decided the current value. */
     private static volatile boolean fromCommand;
-
-    /** Set while the "disabled" line has already been written, so it is written once. */
-    private static volatile boolean offLogged;
 
     private OcclusionSwitch() {
     }
@@ -66,38 +75,47 @@ public final class OcclusionSwitch {
      * @return the value now in use
      */
     public static boolean set(boolean want) {
-        boolean changed = enabled != want;
         enabled = want;
         fromCommand = true;
         // A different answer means every remembered verdict was decided under the old one.
         OcclusionCache.invalidate();
+        RadarTerrain.forget();
         try {
             persist(want);
         } catch (RuntimeException ignored) {
             // persist() already logs its own failure; the session state still stands.
         }
-        if (!want) {
-            if (!offLogged) {
-                offLogged = true;
-                FireControlCompat.LOGGER.info("occlusion: disabled by command");
-            }
-        } else {
-            offLogged = false;
-            FireControlCompat.LOGGER.info(
-                    "occlusion: enabled by command (changed={})", changed);
-        }
+        FireControlCompat.LOGGER.info(
+                "occlusion: default=off source=command enabled={}", enabled);
         return enabled;
     }
 
     /**
-     * Reads {@code occlusionEnabled} from the config; on when the line is absent or unreadable.
+     * Prints which engine the enabled screen would use, once at start-up.
+     *
+     * <p>Needed because the switch is <b>off</b> by default: with nothing enabled, a sweep never
+     * runs, so the engine line in {@link RadarTerrain} would never appear - and a bug report then
+     * cannot tell "upstream is not installed, the ray fallback is in use" from "the switch is off,
+     * nothing ran at all".</p>
+     */
+    public static void reportEngine() {
+        FireControlCompat.LOGGER.info(
+                "occlusion: engine={} enabled={} source={} default=off",
+                RadarTerrain.engineName(), enabled, source());
+    }
+
+    /**
+     * Reads {@code occlusionEnabled} from the config; <b>off</b> when the line is absent or
+     * unreadable.
      *
      * <p>Announces its answer once, because a screen that silently turns itself off is
      * indistinguishable from a screen that is broken - the same lesson the seat-view-port gate
-     * taught.</p>
+     * taught. Off is the default for a new install (see the class comment), and an unreadable file
+     * is treated as "off" as well: the safe direction for an expensive filter is "do not run it",
+     * and the line says which of the two happened.</p>
      */
     private static boolean readConfig() {
-        boolean value = true;
+        boolean value = false;
         try {
             Path path = Path.of(FILE);
             if (Files.isRegularFile(path)) {
@@ -107,7 +125,7 @@ public final class OcclusionSwitch {
                         continue;
                     }
                     int equals = text.indexOf('=');
-                    String raw = equals < 0 ? "on" : text.substring(equals + 1).trim();
+                    String raw = equals < 0 ? "off" : text.substring(equals + 1).trim();
                     boolean off = raw.startsWith("off") || raw.startsWith("false") || raw.startsWith("0");
                     value = !off;
                     break;
@@ -115,16 +133,11 @@ public final class OcclusionSwitch {
             }
         } catch (IOException | RuntimeException failure) {
             FireControlCompat.LOGGER.info(
-                    "occlusion: config unreadable, leaving the screen on: {}", failure.toString());
-            value = true;
+                    "occlusion: config unreadable, leaving the screen off: {}", failure.toString());
+            value = false;
         }
-        if (!value) {
-            offLogged = true;
-            FireControlCompat.LOGGER.info(
-                    "occlusion: disabled by config ({} {} off)", FILE, KEY);
-        } else {
-            FireControlCompat.LOGGER.info("occlusion: enabled=<true> source=config");
-        }
+        FireControlCompat.LOGGER.info(
+                "occlusion: default=off source=config enabled={}", value);
         return value;
     }
 

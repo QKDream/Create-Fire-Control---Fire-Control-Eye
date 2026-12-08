@@ -1,0 +1,1 @@
+{"variants":{"facing=north":{"model":"mianbaos_modernwarfare:block/electronic_jaming_pod"},"facing=south":{"model":"mianbaos_modernwarfare:block/electronic_jaming_pod","y":180},"facing=west":{"model":"mianbaos_modernwarfare:block/electronic_jaming_pod","y":270},"facing=east":{"model":"mianbaos_modernwarfare:block/electronic_jaming_pod","y":90}}}

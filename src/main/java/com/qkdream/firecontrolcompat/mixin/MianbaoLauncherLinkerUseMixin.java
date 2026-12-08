@@ -1,5 +1,6 @@
 package com.qkdream.firecontrolcompat.mixin;
 
+import com.qkdream.firecontrolcompat.BeamMissileCompat;
 import com.qkdream.firecontrolcompat.WeaponHudLinker;
 import net.mcreator.myfirstmod.block.AntiairmissilelauncherblockBlock;
 import net.mcreator.myfirstmod.block.AntiairmissilelauncherleftBlock;
@@ -99,6 +100,21 @@ public abstract class MianbaoLauncherLinkerUseMixin {
             Player player,
             BlockHitResult hit,
             CallbackInfoReturnable<InteractionResult> cir) {
+        /*
+         * 独立分支（1.80 修 2.7.0 装填回归）：手持本模组弹种右键发射器时，装填就在这一层做完。
+         *
+         * 面包学 2.7.0 把 ...reloadProcedure#execute 变成重载（旧的 5 参只剩转发到
+         * LegacyPre20261101...，新逻辑在带 BlockState 的 6 参版本里），按方法名注入的 @Inject
+         * 不再确定落在方块真正调用的那个 execute 上，procedure 那条入口整个断开。方块的
+         * useWithoutItem 一定先于它自己的 procedure 执行，所以装填改挂在这里最稳。
+         *
+         * 命中才改返回值并结束；未命中（包括面包学自己的弹种、空手、链接器）一律返回 false，
+         * 原样继续走下面那段没有改动的共用判定。
+         */
+        if (BeamMissileCompat.tryLoadOnLauncherUse(level, pos, player)) {
+            cir.setReturnValue(InteractionResult.SUCCESS);
+            return;
+        }
         if (WeaponHudLinker.isLinker(player.getMainHandItem())
                 || com.qkdream.firecontrolcompat.AmmoClipboardItem.isClipboard(player.getMainHandItem())) {
             cir.setReturnValue(InteractionResult.PASS);

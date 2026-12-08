@@ -90,6 +90,60 @@ public abstract class MianbaoAirDefenseCompatMixin {
     }
 
     /**
+     * 显示器发火的唯一拦路（本轮，字节码实证）：{@code getRadarAmmoCount}。
+     *
+     * <p>{@code ConnectedDisplayBlockEntity#requestMissileFire()} 的字节码（偏移 110）是：</p>
+     *
+     * <pre>
+     * MianbaoAirDefenseCompat.getRadarAmmoCount(Level, BindingRef)I   ← 弹药闸
+     * AutoDefenseMissileGuidance.armNext(display, launcher, contact)
+     * MianbaoAirDefenseCompat.fireOne(Level, BindingRef)Z             ← 我们已挂的两参重载
+     * </pre>
+     *
+     * <p>我们一直只挂了 {@code getAmmoCount}（火控计算机那条走它），所以显示器问"这具发射器有几发弹"
+     * 时拿到的是面包学自己的算术 —— 而它不认识我们的 {@code fcheavy}/{@code fcaship} 计数，回 0，
+     * 于是循环里每个发射器都被跳过，{@code fireOne} 一次都不调（现场 {@code aa-fireone: 0}）。</p>
+     *
+     * <p>这里与 {@code getAmmoCount} 的钩子<b>同形</b>：只有认到"装了我们能发射的弹"的容器才接管，
+     * 其它一律放行（不 setReturnValue），所以面包学自己的防空弹读数一个字都不变。</p>
+     */
+    @Inject(method = "getRadarAmmoCount", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void firecontrolcompat$radarAmmo(Level level, BindingRef ref,
+            CallbackInfoReturnable<Integer> cir) {
+        try {
+            BlockEntity blockEntity = firecontrolcompat$launcher(level, ref);
+            if (blockEntity == null) {
+                return;
+            }
+            boolean ours = false;
+            try {
+                ours = com.qkdream.firecontrolcompat.SiloVehicles.forBlockEntity(blockEntity) != null
+                        || com.qkdream.firecontrolcompat.SiloLaunch.holdsLaunchable(blockEntity);
+            } catch (Throwable ignored) {
+                ours = false;
+            }
+            if (!ours) {
+                return;
+            }
+            int count;
+            if (NevaLaunchCompat.isNevaLauncher(blockEntity.getBlockState())) {
+                count = 1;
+            } else {
+                count = Math.max(0, (int) Math.floor(blockEntity.getPersistentData()
+                        .getDouble(HeavyAirDefenseCompat.HEAVY_AA_AMMO_KEY)));
+            }
+            cir.setReturnValue(count);
+            FireControlCompat.LOGGER.info(
+                    "aa-ammo-radar: launcher={} count={} result=ours block={}",
+                    blockEntity.getBlockPos().toShortString(), count,
+                    blockEntity.getBlockState().getBlock().toString());
+        } catch (Throwable failure) {
+            FireControlCompat.LOGGER.info("aa-ammo-radar: probe failed error={}",
+                    String.valueOf(failure));
+        }
+    }
+
+    /**
      * The number fire control finally believes, together with the block it was read from.
      *
      * <p>{@code MianbaoLauncherAmmoMixin} prints the pack's own arithmetic, but it only ever sees
@@ -330,9 +384,17 @@ public abstract class MianbaoAirDefenseCompatMixin {
                         blockEntity.getBlockPos().getX(), blockEntity.getBlockPos().getY(),
                         blockEntity.getBlockPos().getZ()));
             } else if (blockEntity.getPersistentData().getDouble(HeavyAirDefenseCompat.HEAVY_AA_AMMO_KEY) > 0.0) {
-                cir.setReturnValue(HeavyAirDefenseCompat.tryLaunchSilo(blockEntity.getLevel(),
-                        blockEntity.getBlockPos().getX(), blockEntity.getBlockPos().getY(),
-                        blockEntity.getBlockPos().getZ()));
+                // 开火入口 ②（火控计算机 / 我们自己的那条）：先登记延迟发射 —— 仓盖会打开、
+                // 等 HATCH_ANIMATION_TICKS 后由面包学自己的 tickLauncher 触发真正的 spawn。
+                // 登记不成功（例如没有仓盖 API）才退回"立刻发射"，绝不哑火。
+                net.minecraft.core.BlockPos at = blockEntity.getBlockPos();
+                if (com.qkdream.firecontrolcompat.SiloLaunch.requestDelayedLaunch(
+                        blockEntity.getLevel(), at.getX(), at.getY(), at.getZ(), "ours")) {
+                    cir.setReturnValue(Boolean.TRUE);
+                } else {
+                    cir.setReturnValue(HeavyAirDefenseCompat.tryLaunchSilo(blockEntity.getLevel(),
+                            at.getX(), at.getY(), at.getZ()));
+                }
             }
         } catch (Throwable ignored) {
             // fall through to the pack's own launcher path

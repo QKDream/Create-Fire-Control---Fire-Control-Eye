@@ -99,10 +99,16 @@ public final class AtgmAirRack {
             return false;
         }
         try {
-            return id.equals(BuiltInRegistries.BLOCK.getKey(
+            if (id.equals(BuiltInRegistries.BLOCK.getKey(
                     MianbaosModernwarfareModBlocks.ATGM_MISSILEMIXEDLAUNCHER.get()))
                     || id.equals(BuiltInRegistries.BLOCK.getKey(
-                            MianbaosModernwarfareModBlocks.ATGM_MISSILEMIXEDLAUNCHER_2.get()));
+                            MianbaosModernwarfareModBlocks.ATGM_MISSILEMIXEDLAUNCHER_2.get()))) {
+                return true;
+            }
+            // 同一族的新写法（带下划线）也认：面包学 2.7.0 起注册名可能带下划线。
+            String norm = BeamMissileCompat.normalizeId(id.getPath());
+            return "mianbaos_modernwarfare".equals(id.getNamespace())
+                    && (norm.equals("atgmmissilemixedlauncher") || norm.equals("atgmmissilemixedlauncher2"));
         } catch (RuntimeException | LinkageError ignored) {
             return false;
         }
@@ -456,6 +462,25 @@ public final class AtgmAirRack {
      *         the refusal case (no designation) and the "cannot prime" case; when the call is handed
      *         to the pack the answer is {@code false} and the procedure runs with the primed slot
      */
+    /** 这台发射架上属于本模组的在飞弹数量（只用于判据日志）。 */
+    private static int inFlight(LevelAccessor world, BlockPos pos) {
+        try {
+            if (!(world instanceof net.minecraft.server.level.ServerLevel level)) {
+                return 0;
+            }
+            int count = 0;
+            for (net.minecraft.world.entity.Entity entity : level.getAllEntities()) {
+                if (entity instanceof IrAtgmMissileEntity round && round.isAlive()
+                        && round.distanceToSqr(net.minecraft.world.phys.Vec3.atCenterOf(pos)) < 4096.0D) {
+                    count++;
+                }
+            }
+            return count;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     public static boolean begin(LevelAccessor world, double x, double y, double z) {
         if (world == null || world.isClientSide()) {
             return false;
@@ -478,19 +503,30 @@ public final class AtgmAirRack {
             return false;
         }
         BeamMissileCompat.Lock lock = BeamMissileCompat.irAtgmLock(world, pos, muzzle);
+        // 1.80：没有人在回路锁定时**不再拒绝**。原来这里直接 return（这一下被吃掉），表现为
+        // "无锁定只能打一发/打不出去"。现在无锁定就走无制导发射（导引头自己找热源），
+        // 冷却/装填仍由弹舱槽位与发射间隔决定；有锁定时沿用原来的单发限制。
+        int inflight = inFlight(world, pos);
+        boolean allowed;
+        String reason;
         if (lock == null) {
-            // The pack's body would refuse this round anyway (it only knows its own), so the press is
-            // answered here: the round stays on the rack and the crew is told what is missing. The
-            // line is unconditional now - a refused press is the one thing that has to be visible in
-            // the log, and the lock probe line right above it says which sources were asked.
-            FireControlCompat.LOGGER.info(
-                    "{}ir-atgm fire: refused reason=no-lock route=air rack={} block={} rounds={} slot0={} pos={}",
-                    PREFIX, pos.toShortString(), BeamMissileCompat.blockIdAt(world, pos), rounds,
-                    slotText(world, pos), pos.toShortString());
-            if (BeamMissileCompat.lockRefusalIsNews(pos)) {
-                tellNearby(world, pos);
-            }
-            return true;
+            // 规则（1.80）：**无锁定 = 单发**（一次只允许一发在飞）；有锁定 = 不限制在飞数量。
+            allowed = inflight <= 0;
+            reason = allowed ? "ok" : "no-lock-single";
+        } else {
+            allowed = true;
+            reason = "ok";
+        }
+        FireControlCompat.LOGGER.info(
+                "atgm fire: lock={} inflight={} allowed={} reason={} route=air rack={} rounds={}",
+                lock == null ? "none" : "locked", inflight, allowed, reason,
+                pos.toShortString(), rounds);
+        if (!allowed) {
+            return true;    // 吃掉这一下，弹留在架上
+        }
+        if (lock == null) {
+            // 无锁定且当前没有在飞弹：**不消费这一下**，交回面包学自己的发射路径（它不需要我们先装弹）。
+            return false;
         }
         Set<Integer> before = idsNear(world, pos, muzzle);
         String slotBefore = slotText(world, pos);

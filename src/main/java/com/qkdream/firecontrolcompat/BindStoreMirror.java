@@ -68,6 +68,38 @@ public final class BindStoreMirror {
     public static final String BEAM_LAUNCH_MODE = "beam_launch_mode";
     /** Store name of {@link SpyglassMarkStore}: the operator's mark. */
     public static final String SPYGLASS_MARK = "spyglass_mark";
+    /**
+     * Store name of {@link RadarPowerBind}: 雷达开关答应的四条输入通道。
+     *
+     * <p>和声呐那一份（{@code sonar_select}）分开记：一台计算机的声呐选频和雷达开关是两条
+     * 动作，可以绑不同的频点、不同的键，共用一份副本就把它们绑在一起了。</p>
+     */
+    public static final String RADAR_POWER_SELECT = "radar_power_select";
+
+    /**
+     * 四个 ESM 动作各自的镜像 store。
+     *
+     * <p>每个动作一份副本，和雷达开关那份互不相干：一台计算机可以把"欺骗"绑在无线红石频道 1、
+     * "阻塞"绑在线控普通上，取用与蓝图复制都各走各的。名字与 {@code BindAction.id()} 一致，
+     * 所以落盘与日志能一一对上。</p>
+     */
+    public static final String ESM_DECEIVE = "esm_deceive";
+    public static final String ESM_SUPPRESS = "esm_suppress";
+    public static final String ESM_TARGET_SELECT = "esm_target_select";
+    public static final String ESM_BARRAGE = "esm_barrage";
+
+    /**
+     * {@code BindAction} → 镜像 store 名。
+     *
+     * <p>ESM 四个动作的 store 名就是 {@code BindAction.id()}（落盘/日志一一对上）；
+     * {@code RADAR_POWER} 继续用老的那个 {@code radar_power_select}，所以旧存档的镜像键不变。</p>
+     */
+    public static String storeOf(com.qkdream.firecontrolcompat.esm.BindAction action) {
+        if (action == null || action == com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER) {
+            return RADAR_POWER_SELECT;
+        }
+        return action.id();
+    }
 
     /** How many holders are remembered before the "already reported" set is dropped. */
     private static final int SEEN_LIMIT = 512;

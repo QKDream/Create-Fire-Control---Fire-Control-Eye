@@ -47,7 +47,8 @@ public final class FireControlMunitions {
             id("infrared_tanshe"),
             // RETIRED(ir-arm-rounds): {@code aircraft_infrared_tanshe} is not registered any more;
             // the airborne infrared round is 面包学's own from its next version on.
-            id("loitering_tanshe"),
+            // TEMP-DISABLED(loitering): {@code loitering_tanshe} is not registered any more either,
+            // so an entity of that type can never exist to be listed here.
             id("heavy_aa_tanshe"),
             id("atgm_mediumshell"),
             from(MIANBAO, "cruisemissiletanshe"),

@@ -36,6 +36,12 @@ public final class BeamLeadMark {
     /** Fire control computer that owns the contact, packed as a block position. */
     public static final String CONTROLLER_KEY = "FireControlEyeLeadController";
 
+    /**
+     * 直接目标点（本轮）：连接显示器是<b>独立系统</b>，没有"锁着同一目标的火控计算机"，
+     * 所以给不了 controllerPos。这里写一个世界坐标，{@link #leadPoint} 优先读它。
+     */
+    public static final String POINT_KEY = "FireControlEyeLeadPoint";
+
     /** Longest flight time the interception solution looks ahead, in ticks. */
     private static final double MAX_FLIGHT_TICKS = 400.0;
 
@@ -145,6 +151,21 @@ public final class BeamLeadMark {
     /** Tick the mode of this round was last reported on. */
     private static final String MODE_LOGGED_TICK_KEY = "FireControlEyeGuidanceLoggedTick";
 
+    /** Tick this round last reported that its lead solution could not be resolved. */
+    private static final String MISS_LOGGED_TICK_KEY = "FireControlEyeLeadMissTick";
+
+    /** Quietest gap between two "lead misses" lines of one round, in ticks. */
+    private static final int MISS_LOG_GAP_TICKS = 20;
+
+    /**
+     * 世界坐标写法允许的漂移（格）。
+     *
+     * <p>控制器压在<b>子层</b>上时，它的坐标会被移动的结构每 tick 改一点；开火那一瞬记下的
+     * 世界坐标用来在二十 tick 后重新找这台计算机，落点已经漂了几格。按方块坐标逐位相等是
+     * 找不回来的（这一点已经用现场日志证明），所以世界坐标这一路按半径比。</p>
+     */
+    private static final double CONTROLLER_WORLD_TOLERANCE = 8.0D;
+
     /** Quietest gap between two mode lines of one round, in ticks. */
     private static final int MODE_LOG_GAP_TICKS = 20;
 
@@ -211,6 +232,14 @@ public final class BeamLeadMark {
     }
 
     /** Arms the solution the next beam round has to fly. */
+    /** 待写入的"直接目标点"（显示器路径用）。 */
+    private static volatile Vec3 pendingPoint;
+
+    /** 登记一个直接目标点（不需要任何火控计算机）。 */
+    public static synchronized void armPoint(Vec3 worldTarget) {
+        pendingPoint = worldTarget;
+    }
+
     public static synchronized void arm(BlockPos controllerPos, UUID targetId) {
         if (controllerPos == null || targetId == null) {
             clear();
@@ -240,6 +269,25 @@ public final class BeamLeadMark {
             return;
         }
         CompoundTag data = missile.getPersistentData();
+        // 直接目标点优先（显示器路径）：即使没有任何 controller 也把点写上去。
+        Vec3 point = pendingPoint;
+        if (point != null) {
+            CompoundTag tag = new CompoundTag();
+            tag.putDouble("x", point.x);
+            tag.putDouble("y", point.y);
+            tag.putDouble("z", point.z);
+            data.put(POINT_KEY, tag);
+            pendingPoint = null;
+            MARKED.put(missile, Boolean.TRUE);
+            FireControlCompat.LOGGER.info("heavy-flight: apply key={} val={} source=point",
+                    POINT_KEY, point);
+        }
+        if (pendingTarget == null || pendingController == Long.MIN_VALUE) {
+            FireControlCompat.LOGGER.info(
+                    "heavy-flight: apply skipped round={} reason=no-target point={}",
+                    missile.getUUID(), pendingPoint == null ? "none" : pendingPoint);
+            return;
+        }
         data.putUUID(TARGET_KEY, pendingTarget);
         data.putLong(CONTROLLER_KEY, pendingController);
         MARKED.put(missile, Boolean.TRUE);
@@ -255,18 +303,27 @@ public final class BeamLeadMark {
             return null;
         }
         CompoundTag data = missile.getPersistentData();
+        // 直接目标点优先：连接显示器这条链不需要火控计算机。
+        if (data.contains(POINT_KEY)) {
+            CompoundTag tag = data.getCompound(POINT_KEY);
+            if (tag.contains("x") && tag.contains("y") && tag.contains("z")) {
+                return new Vec3(tag.getDouble("x"), tag.getDouble("y"), tag.getDouble("z"));
+            }
+        }
         if (!data.hasUUID(TARGET_KEY) || !data.contains(CONTROLLER_KEY)) {
+            reportMiss(missile, "no-mark", null);
             return null;
         }
         BlockPos controllerPos = BlockPos.of(data.getLong(CONTROLLER_KEY));
-        StabilizerControllerBlockEntity controller =
-                ControllerTracker.findLoadedForMissile(missile, controllerPos, null, false);
+        StabilizerControllerBlockEntity controller = findController(missile, controllerPos);
         if (controller == null) {
+            reportMiss(missile, "no-controller", controllerPos);
             return null;
         }
         StabilizerControllerBlockEntity.RadarContact contact =
                 controller.getRadarContact(data.getUUID(TARGET_KEY));
         if (contact == null) {
+            reportMiss(missile, "no-contact", controllerPos);
             return null;
         }
         Vec3 origin = worldPosition(missile);
@@ -298,6 +355,152 @@ public final class BeamLeadMark {
         Vec3 point = missile.interceptionPoint(origin, target, targetVelocity, MAX_FLIGHT_TICKS);
         return usableAim(missile, toMissileSpace(missile, point == null ? target : point),
                 toMissileSpace(missile, target));
+    }
+
+    /**
+     * The fire control computer the armed solution was written for.
+     *
+     * <h2>为什么不能只用上游的 {@code ControllerTracker.findLoadedForMissile}</h2>
+     *
+     * <p>它有三道判据（自研 class 解析器读出的字节码，不是猜的）：</p>
+     * <ol>
+     *   <li>{@code missile.level().getServer() != null}，否则直接 {@code aconst_null; areturn}；</li>
+     *   <li>{@code controller.getLevel().getServer() == missile.level().getServer()}
+     *       且两侧 {@code dimension()} 相等，否则 {@code goto} 跳过这一台；</li>
+     *   <li>{@code controller.getBlockPos().equals(存下的坐标)}。</li>
+     * </ol>
+     *
+     * <p>第 2 条是死路：控制器压在 <b>Sable 子层</b>上时，那个 Level 的 {@code getServer()}
+     * 通常是 {@code null}，于是"两个服务端相同"永远不成立，整张表被跳完，方法返回 null ——
+     * {@code leadPoint} 就只剩"没有目标"。现场日志印证：{@code display-inject} 里
+     * {@code host=20481033,983,20544520}（子层坐标）明明找到了计算机，
+     * 二十 tick 后 {@code heavy-flight: spawn ... aim=none}。</p>
+     *
+     * <p>第 3 条还挑坐标空间：子层坐标（{@code 20481033,…}）与投影后的世界坐标
+     * （{@code -1273,53,-3220}）是两套空间，混着存就永远对不上。所以这里两套都试，
+     * 世界坐标那一路按半径比（结构会漂移）。</p>
+     */
+    private static StabilizerControllerBlockEntity findController(BeamRidingMissileEntity missile,
+            BlockPos stored) {
+        if (stored == null) {
+            return null;
+        }
+        // ① 上游判据：同一 Level、同维度、坐标逐位相等。导弹与计算机在同一空间时这条最快。
+        try {
+            StabilizerControllerBlockEntity direct =
+                    ControllerTracker.findLoadedForMissile(missile, stored, null, false);
+            if (direct != null) {
+                return direct;
+            }
+        } catch (Throwable ignored) {
+            // 拿不到就自己找
+        }
+        // ② 自研：按 SableLevels 判"同一个世界"，再分别比子层坐标与投影后的世界坐标。
+        Level reference = SableLevels.rootLevel(missile.level());
+        StabilizerControllerBlockEntity nearest = null;
+        double nearestDistance = Double.MAX_VALUE;
+        Vec3 storedCenter = Vec3.atCenterOf(stored);
+        for (StabilizerControllerBlockEntity candidate : ControllerTracker.loadedControllers()) {
+            if (candidate == null || candidate.isRemoved()) {
+                continue;
+            }
+            Level controllerLevel = candidate.getLevel();
+            if (controllerLevel == null || !SableLevels.sameWorld(controllerLevel, reference)) {
+                continue;
+            }
+            BlockPos at = candidate.getBlockPos();
+            if (at == null) {
+                continue;
+            }
+            // ②a 控制器自己的坐标空间
+            if (at.equals(stored)) {
+                return candidate;
+            }
+            // ②b 投影到世界后按半径比
+            try {
+                Vec3 world = SubLevelPositions.worldPosition(controllerLevel, Vec3.atCenterOf(at));
+                if (world != null && finite(world)) {
+                    double distance = world.distanceTo(storedCenter);
+                    if (distance <= CONTROLLER_WORLD_TOLERANCE && distance < nearestDistance) {
+                        nearestDistance = distance;
+                        nearest = candidate;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 投影失败就当这台不匹配
+            }
+        }
+        return nearest;
+    }
+
+    /**
+     * One throttled line saying which prerequisite of the lead solution is missing.
+     *
+     * <p>没有这一行时"没装订"、"找不到计算机"、"计算机里没有这个接触"在日志里长得一模一样，
+     * 而它们的修法完全不同。限频 20 tick，写在弹自己的 NBT 上，弹没了状态也就没了。</p>
+     */
+    private static void reportMiss(BeamRidingMissileEntity missile, String reason, BlockPos controller) {
+        try {
+            CompoundTag data = missile.getPersistentData();
+            // 面包学已经接管的弹（涅瓦河那条链）本来就不该有我们的装订，别刷屏。
+            if (data.getBoolean("CreateFireControlAaGuided")
+                    || data.getBoolean("CreateFireControlDisplayGuided")) {
+                return;
+            }
+            // 红外弹 / 红外反坦克弹永远不会有 lead 标记（它们靠自己的导引头飞），
+            // 每 20 tick 报一次 no-mark 只是噪音 —— 按实体注册名跳过。
+            if (firecontrolcompat$hasOwnSeeker(missile)) {
+                return;
+            }
+            int tick = missile.tickCount;
+            if (data.contains(MISS_LOGGED_TICK_KEY)
+                    && tick - data.getInt(MISS_LOGGED_TICK_KEY) < MISS_LOG_GAP_TICKS) {
+                return;
+            }
+            data.putInt(MISS_LOGGED_TICK_KEY, tick);
+            FireControlCompat.LOGGER.info(
+                    "heavy-flight: lead miss reason={} round={} tick={} target={} controller={} pos={}",
+                    reason, missile.getUUID(), tick,
+                    data.hasUUID(TARGET_KEY) ? data.getUUID(TARGET_KEY) : "none",
+                    controller == null ? "none" : controller.toShortString(),
+                    worldPosition(missile));
+        } catch (Throwable ignored) {
+            // 取证失败不影响飞行
+        }
+    }
+
+    /**
+     * 这一发有没有它<b>自己的</b>导引头（红外弹 / 红外反坦克弹）。
+     *
+     * <p>它们的 `guidancePoint()` 就是导引头，永远不会带 {@link #TARGET_KEY}/{@link #CONTROLLER_KEY}，
+     * 所以 {@code lead miss reason=no-mark} 对它们是正常状态；按实体注册名跳过，避免每 20 tick 一行。</p>
+     */
+    private static boolean firecontrolcompat$hasOwnSeeker(BeamRidingMissileEntity missile) {
+        try {
+            net.minecraft.resources.ResourceLocation key =
+                    net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType());
+            if (key == null || !"firecontrolcompat".equals(key.getNamespace())) {
+                return false;
+            }
+            return "infrared_tanshe".equals(key.getPath()) || "ir_atgm_tanshe".equals(key.getPath());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 控制器压在子层上时，把它投影到世界再传给 {@link #findController} 的调用方。 */
+    public static BlockPos worldBlockOf(Level level, BlockPos pos) {        if (level == null || pos == null) {
+            return pos;
+        }
+        try {
+            Vec3 world = SubLevelPositions.worldPosition(level, Vec3.atCenterOf(pos));
+            if (world != null && finite(world)) {
+                return BlockPos.containing(world);
+            }
+        } catch (Throwable ignored) {
+            // 投不出来就用原坐标
+        }
+        return pos;
     }
 
     /** Where the crew measures from: the mount's aerial, or the round itself as a fallback. */
@@ -418,7 +621,7 @@ public final class BeamLeadMark {
                 return Double.NaN;
             }
             StabilizerControllerBlockEntity controller =
-                    ControllerTracker.findLoadedForMissile(missile, BlockPos.of(data.getLong(CONTROLLER_KEY)), null, false);
+                    findController(missile, BlockPos.of(data.getLong(CONTROLLER_KEY)));
             StabilizerControllerBlockEntity.RadarContact contact =
                     controller == null ? null : controller.getRadarContact(data.getUUID(TARGET_KEY));
             Vec3 origin = worldPosition(missile);

@@ -1,0 +1,21 @@
+{
+  "targets": [
+    {
+      "name": "swap",
+      "width": "minecraft:main",
+      "height": "minecraft:main"
+    }
+  ],
+  "passes": [
+    {
+      "name": "thermal_program",
+      "intarget": "minecraft:main",
+      "outtarget": "swap"
+    },
+    {
+      "name": "blit",
+      "intarget": "swap",
+      "outtarget": "minecraft:main"
+    }
+  ]
+}

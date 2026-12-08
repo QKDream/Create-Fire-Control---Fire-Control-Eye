@@ -83,6 +83,19 @@ public abstract class MianbaoLauncherAmmoMixin {
     /** This mod's infrared air-defense round, loaded into the same slot zero of an AA launcher. */
     private static final String OUR_INFRARED_AA_ROUND = "infrared_missile";
 
+    /**
+     * 本模组的指令线红外弹，装进防空发射器槽 0。
+     *
+     * <p>它一直没被算进弹药数：1.80 的指令弹只加进了装填与发射分支，漏了这一个统计点。
+     * 结果是 {@code MianbaoAirDefenseCompat.getAmmoCount} 读 0 →
+     * {@code StabilizerControllerBlockEntity.boundGroundWeapons()} 为空 →
+     * {@code fireSelectedGroundWeapon} 直接回 {@code ground_weapon.missing}，
+     * 连 {@code fireNextAaMissile} 都不会被调用，所以 {@code aa-cmd-ir} 一条都不出。</p>
+     *
+     * <p>RETIRED(1.80): 那个物品已随整条指令线功能移除，{@code OUR_COMMAND_LINK_IR_ROUND}
+     * 常量与引用它的分支一并删除。</p>
+     */
+
     /** The persistent counter 0.8.x/0.9.0 used, still read: an old world keeps its rounds. */
     private static final String LEGACY_COUNTER = "missileammo";
 
@@ -210,6 +223,8 @@ public abstract class MianbaoLauncherAmmoMixin {
                 return 0;
             }
             String path = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+            // RETIRED(1.80): 「指令线红外弹算弹药」那条独立分支已移除（物品本身也不存在了）。
+            // 下面的共用判定一个字没动。
             if (PACK_AA_ROUND.equals(path) || "portableantiairmissile".equals(path)
                     // This mod's infrared round, loaded into the same slot zero by
                     // BeamMissileCompat#tryLoadAntiAir. Without this line the launcher really

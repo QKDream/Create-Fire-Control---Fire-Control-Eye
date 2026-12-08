@@ -98,11 +98,37 @@ public final class LockFrameHud {
         }
     }
 
-    /** Draws this mod's category line above the radar lock frame, if anything is locked. */
-    public static void drawRadarLabel(GuiGraphics graphics, Minecraft minecraft, int guiHeight) {
+    /** 入口判据：called=true 表示这一层真的在跑；bail 说明为什么这一帧没画出文字。 */
+    private static void entryLog(Minecraft minecraft, String bail) {
         try {
+            if (minecraft == null || minecraft.level == null) {
+                return;
+            }
+            long now = minecraft.level.getGameTime();
+            if (lastEntryLogAt != 0L && now - lastEntryLogAt < 100L) {
+                return;
+            }
+            lastEntryLogAt = now;
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "lock frame: entry=drawRadarLabel called=true bail={} ours=[iff,type,name]"
+                            + " upstream=[distance,closing,height]",
+                    bail);
+        } catch (Throwable ignored) {
+            // 一行判据不值得打断绘制
+        }
+    }
+
+    /** Draws this mod's category line above the radar lock frame, if anything is locked. */
+    private static long lastEntryLogAt;
+
+    public static void drawRadarLabel(GuiGraphics graphics, Minecraft minecraft, int guiHeight) {
+        String bail = "none";
+        try {
+            // 判据（1.80）：这一层到底有没有被调用。100 tick 一行，带"为什么没画"。
             int[] point = new int[2];
             if (!projectRadarTarget(minecraft, guiHeight, point)) {
+                bail = "no-point";
+                entryLog(minecraft, bail);
                 return;
             }
             net.minecraft.network.chat.Component label =
@@ -111,10 +137,14 @@ public final class LockFrameHud {
                 label = LockLabelText.component(ClientRadarState.getSelectedTarget());
             }
             if (label == null) {
+                bail = "no-label";
+                entryLog(minecraft, bail);
                 return;
             }
+            entryLog(minecraft, bail);
             graphics.drawCenteredString(minecraft.font, label, point[0],
                     labelY(point[1], guiHeight), LockLabelText.LOCK_GREEN);
+            LockLabelText.logFrameOnce(minecraft);
         } catch (Throwable ignored) {
             // A missing category must never take the HUD down.
         }

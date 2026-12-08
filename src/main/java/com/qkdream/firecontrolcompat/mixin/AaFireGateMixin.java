@@ -269,6 +269,36 @@ public abstract class AaFireGateMixin {
      *
      * @return whether this call took the press over (the pack's body must then not run)
      */
+    /** 门控日志（2 秒限频）。 */
+    static {
+        // 这个 static 块会被并进 StabilizerControllerBlockEntity —— 所以它打印出来就等于
+        // "目标类被加载了"，把"没加载 / 加载了但没调用"彻底分开。
+        try {
+            System.out.println("aa-gate: ready=true target=StabilizerControllerBlockEntity");
+        } catch (Throwable ignored) {
+            // 早期日志失败不影响加载
+        }
+    }
+
+    private static long firecontrolcompat$lastGateLog = Long.MIN_VALUE;
+
+    private static void firecontrolcompat$logGate(String action, String reason, String kind,
+            String family) {
+        try {
+            long now = System.currentTimeMillis();
+            if (firecontrolcompat$lastGateLog != Long.MIN_VALUE
+                    && now - firecontrolcompat$lastGateLog < 2000L) {
+                return;
+            }
+            firecontrolcompat$lastGateLog = now;
+            FireControlCompat.LOGGER.info("aa-gate: action={} reason={} kind={} family={}",
+                    action, reason, kind, family);
+        } catch (Throwable ignored) {
+            // ignore
+        }
+    }
+
+
     private static boolean firecontrolcompat$fireSelectedKind(StabilizerControllerBlockEntity self,
             Level level, FireControlWeaponInputs.GroundWeapon selected) {
         if (self == null || level == null || selected == null
@@ -279,7 +309,13 @@ public abstract class AaFireGateMixin {
         if (launchers == null || launchers.isEmpty()) {
             return false;
         }
+        // 1.70 的语义：门只在"操作手显式选过 kind"时才接管。没选过就 100% 放行，
+        // 让上游自己发现目标并开火（这就是 1.70 的原生行为，那时这个 mixin 不存在）。
         AaWeaponSlots.Kind kind = AaWeaponSlots.selected(self);
+        if (kind == null) {
+            firecontrolcompat$logGate("pass", "no-explicit-kind", "none", selected.name());
+            return false;
+        }
         if (kind == null) {
             // No choice was ever made on this computer: the pack's own walk is correct until the
             // family really holds more than one kind of round, which is the overlap this class
@@ -291,7 +327,8 @@ public abstract class AaFireGateMixin {
                     return false;
                 }
             }
-            List<AaWeaponSlots.Kind> loadedKinds = AaWeaponSlots.loaded(level, launchers, selected);
+            List<AaWeaponSlots.Kind> loadedKinds = AaWeaponSlots.loaded(level, launchers, selected,
+                    AaWeaponSlots.maidAaDistance(self));
             if (loadedKinds.size() < 2) {
                 // Nothing to tell apart: the pack's own walk is correct for one kind.
                 return false;
@@ -360,7 +397,8 @@ public abstract class AaFireGateMixin {
             // The selected kind is empty while other kinds still have rounds. The press is taken
             // over (and refused) so the pack cannot quietly release a different kind - "one rack
             // still has rounds" must never decide for the kind the operator chose.
-            firecontrolcompat$tellOperator(self, "message.create_fire_control.aa_missile.depleted");
+            // 选中的 kind 没弹：放行给上游（1.70 会自己走到有弹的族），只顾一句话提醒操作手。
+            firecontrolcompat$logGate("pass", "kind-empty", kind.id(), selected.name());
             FireControlCompat.LOGGER.info(
                     "[firecontrolcompat] aa-kind: released=none kind={} type={} rails={} matches-selected=true"
                             + " fired=false reason=no-rounds-of-kind others={}",

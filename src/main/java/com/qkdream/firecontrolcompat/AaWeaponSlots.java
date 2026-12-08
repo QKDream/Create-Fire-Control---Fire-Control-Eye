@@ -13,6 +13,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -85,7 +86,25 @@ public final class AaWeaponSlots {
         /** This mod's heavy 48N6 round in the vertical silo. */
         HEAVY("重型防空导弹"),
         /** This mod's super-heavy 涅瓦 round, which is the placed block itself. */
-        NEVA("涅瓦河导弹");
+        NEVA("涅瓦河导弹"),
+        /**
+         * 后续新增弹种：垂直发射井里的地对地那一发（3 马赫、贴地 5 格、命中 1 马赫 SAP）。
+         *
+         * <p><b>追在末尾</b>，因为选择是按名字（{@link #KIND_KEY} 存的是 {@code name()}）而不是
+         * 序号存的：老存档里记着 {@code "HEAVY"} 之类，追加在末尾既不改变任何已有常量的名字，
+         * 也不改变任何一条 {@code ladder} 的既有顺序（{@link #ladder} 是显式数组，
+         * 少写就不会自己冒出来）。</p>
+         */
+        /**
+         * 巡航导弹（本轮新增）：<b>火控学自己的弹体</b>，不再走面包学的
+         * {@code CruisemissilegoProcedure}。飞行剖面由我们自己的驱动负责（贴地 3 格、
+         * 命中 SAP 0.8 马赫），制导来源是雷达锁定接触 —— 见
+         * {@code CruiseMissileRackCompat.fire} 与 {@code 本条发射链}。
+         */
+        CRUISE("巡航导弹");
+        // RETIRED(1.80): COMMAND_IR("指令线红外弹") —— 指令线红外弹这个功能整体移除，见
+        // BeamMissileRegistry 的 RETIRED 注释。枚举常量删除而不是留空，是为了让
+        // "还有没有代码引用它"能在编译期就被抓到（留着就不会有人发现残留）。
 
         private final String label;
 
@@ -121,6 +140,57 @@ public final class AaWeaponSlots {
          */
         public String cadenceWord() {
             return this == HEAVY || this == NEVA ? "heavy" : "";
+        }
+
+        /**
+         * 女仆防空的分档线，格：更远用重型/超重型，更近用高速/普通。
+         */
+        public static final double MAID_AA_LONG_RANGE = 2000.0D;
+
+        /** 距离分档开关：{@code -Dfirecontrolcompat.maidAaTier=true} 才启用（默认 false = 1.70 顺序）。 */
+        public static boolean tierEnabled() {
+            try {
+                return "true".equalsIgnoreCase(
+                        System.getProperty("firecontrolcompat.maidAaTier", "false"));
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        /**
+         * 按距离给候选族排序：先优选族、再回落另一族（族内顺序不变）。
+         *
+         * <p>{@code distance} 传 {@code NaN} 表示"拿不到距离" ⇒ 原行为（不改变任何顺序）。</p>
+         */
+        public static Kind[] ladder(FireControlWeaponInputs.GroundWeapon family, double distance) {
+            Kind[] base = ladder(family);
+            // 默认关闭：false ⇒ 完全走 1.70 的原顺序（开关不用重编译）。
+            if (!tierEnabled() || Double.isNaN(distance)) {
+                return base;
+            }
+            Kind[] prefer = distance > MAID_AA_LONG_RANGE
+                    ? new Kind[]{HEAVY, NEVA}
+                    : new Kind[]{HIGH_SPEED, NORMAL};
+            java.util.List<Kind> ordered = new java.util.ArrayList<>(base.length);
+            for (Kind kind : prefer) {
+                for (Kind candidate : base) {
+                    if (candidate == kind && !ordered.contains(kind)) {
+                        ordered.add(kind);
+                    }
+                }
+            }
+            for (Kind candidate : base) {
+                if (!ordered.contains(candidate)) {
+                    ordered.add(candidate);
+                }
+            }
+            boolean fallback = ordered.isEmpty() || !prefer[0].equals(ordered.get(0));
+            FireControlCompat.LOGGER.info("maid-aa: dist={} tier={} pick={} fallback={} src={}",
+                    String.format(Locale.ROOT, "%.0f", distance),
+                    distance > MAID_AA_LONG_RANGE ? "long" : "short",
+                    ordered.isEmpty() ? "-" : ordered.get(0).id(), fallback,
+                    "radar");
+            return ordered.toArray(new Kind[0]);
         }
 
         /** The kinds a family's key walks, in order. */
@@ -207,6 +277,7 @@ public final class AaWeaponSlots {
                 return data.getDouble(HeavyAirDefenseCompat.HEAVY_AA_AMMO_KEY) > 0.0
                         ? Kind.HEAVY : null;
             }
+            // RETIRED(1.80): 指令线红外弹这一档已整体移除，这里不再有 holdsCommandLinkRound 判定。
             if (NevaLaunchCompat.isNevaLauncher(state)) {
                 return Kind.NEVA;
             }
@@ -235,6 +306,10 @@ public final class AaWeaponSlots {
 
     // ------------------------------------------------------------------ per-computer selection
 
+    // RETIRED(1.80): holdsCommandLinkRound / commandLinkLoaded 两个方法随"指令线红外弹"
+    // 整体移除（见 BeamMissileRegistry 的 RETIRED 注释）。它们只被 COMMAND_IR 那条分支用到，
+    // 留着会让人以为这一档还在。
+
     /** The kind this computer last selected, or {@code null} when it has never chosen one. */
     public static Kind selected(StabilizerControllerBlockEntity controller) {
         if (controller == null) {
@@ -259,6 +334,49 @@ public final class AaWeaponSlots {
             // the selection is a convenience; the pack's own slot still decides the family
         }
         remember(kind);
+    }
+
+    /**
+     * 到最近敌对/未知接触的距离（格）；没有接触就 {@code NaN}（= 原行为）。
+     *
+     * <p>只用<b>服务端</b>的 {@code getRadarContacts()}：接触表在服务端是权威的，客户端那份在
+     * 服务端读不到时就保持 {@code NaN}，不跨端取数据。</p>
+     */
+    public static double maidAaDistance(StabilizerControllerBlockEntity self) {
+        try {
+            if (self == null || self.getRadarContacts() == null) {
+                return Double.NaN;
+            }
+            Vec3 centre = Vec3.atCenterOf(self.getBlockPos());
+            double best = Double.NaN;
+            for (StabilizerControllerBlockEntity.RadarContact contact : self.getRadarContacts()) {
+                if (contact == null || contact.center() == null) {
+                    continue;
+                }
+                double distance = centre.distanceTo(contact.center());
+                if (Double.isNaN(best) || distance < best) {
+                    best = distance;
+                }
+            }
+            return best;
+        } catch (Throwable ignored) {
+            return Double.NaN;
+        }
+    }
+
+    /** 带距离的版本：族内顺序按 2000 格分档（见 {@link Kind#ladder(FireControlWeaponInputs.GroundWeapon, double)}）。 */
+    public static List<Kind> loaded(Level level, List<BindingRef> launchers,
+            FireControlWeaponInputs.GroundWeapon family, double distance) {
+        Set<Kind> found = new LinkedHashSet<>();
+        for (Kind kind : Kind.ladder(family, distance)) {
+            for (BindingRef ref : launchers) {
+                if (kindOf(level, ref) == kind && ammo(level, ref) > 0) {
+                    found.add(kind);
+                    break;
+                }
+            }
+        }
+        return new ArrayList<>(found);
     }
 
     /** Every kind of the given family that has at least one loaded rail, in ladder order. */

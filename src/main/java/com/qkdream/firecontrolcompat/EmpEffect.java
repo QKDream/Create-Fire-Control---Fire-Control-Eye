@@ -58,6 +58,12 @@ public final class EmpEffect {
             }
             FireControlCompat.LOGGER.info("[firecontrolcompat] EMP burst at {} {} {} reaches {} blocks for {} ticks",
                     (int) centre.x, (int) centre.y, (int) centre.z, (int) RADIUS, DURATION_TICKS);
+            // 数据链节点额外黑屏 30 秒（玩家要求）：它不是"雷达"，所以不跟 DURATION_TICKS 的十秒走。
+            try {
+                com.qkdream.firecontrolcompat.datalink.DatalinkNetwork.jamAround(level, centre);
+            } catch (Throwable ignored) {
+                // EMP 已经生效，数据链那边失败不该回滚它
+            }
         } catch (Throwable ignored) {
         }
     }

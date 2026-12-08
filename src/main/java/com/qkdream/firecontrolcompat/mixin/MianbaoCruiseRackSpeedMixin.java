@@ -31,5 +31,7 @@ public abstract class MianbaoCruiseRackSpeedMixin {
     private static void firecontrolcompat$holdCruiseSpeed(ServerTickEvent.Post event, CallbackInfo ci) {
         CruiseMissileRackCompat.tick();
         BombRackCompat.tick();
+        // 重弹的自研装订 tick 已删除（1.80 起重弹走面包学 AutoDefenseMissileGuidance，
+        // 见 HeavyAirDefenseCompat / DisplayAaHandoff），这里不再有第三种驱动。
     }
 }

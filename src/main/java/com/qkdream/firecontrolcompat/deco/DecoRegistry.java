@@ -56,8 +56,10 @@ public final class DecoRegistry {
                     "itemGroup.firecontrolcompat.missile_section",
                     "itemGroup.firecontrolcompat.shell_section",
                     "itemGroup.firecontrolcompat.underwater_section",
+                    "itemGroup.firecontrolcompat.datalink_section",
             },
-            new String[] {"missile_banner", "shell_banner", "underwater_banner"});
+            new String[] {"missile_banner", "shell_banner", "underwater_banner",
+                    "datalink_banner"});
 
     /**
      * Missiles shown under the missile banner: the five missile stacks and the airborne strike
@@ -84,6 +86,16 @@ public final class DecoRegistry {
      * the three silencer tiles.
      */
     private static final int UNDERWATER_ROWS = 9;
+    /**
+     * 数据链 / 电子战那一节：数据链天线、数据链吊舱、电子战吊舱（面包学的
+     * {@code electronic_jaming_pod}），三样，正好一整行。
+     *
+     * <p>位置判据：{@code DatalinkBlocks.register} 的
+     * {@code BuildCreativeModeTabContentsEvent} 监听是本模组<b>唯一</b>追加到
+     * {@code fire_control_eye} 页尾的监听（其它物品都在 tab 的 {@code displayItems} 里），
+     * 所以页面最后三格就是它按 天线 → 吊舱 → 电子战吊舱 的顺序 accept 的三样。</p>
+     */
+    private static final int DATALINK_ROWS = 3;
 
     /** Mod id of the optional modelling mod this tab is soft compatible with. */
     private static final String YUUSHYA = "yuushya_modelling";
@@ -100,6 +112,7 @@ public final class DecoRegistry {
         WEAPON_SECTIONS.setCount(0, MISSILE_ROWS);
         WEAPON_SECTIONS.setCount(1, SHELL_ROWS);
         WEAPON_SECTIONS.setCount(2, UNDERWATER_ROWS);
+        WEAPON_SECTIONS.setCount(3, DATALINK_ROWS);
     }
 
     /*

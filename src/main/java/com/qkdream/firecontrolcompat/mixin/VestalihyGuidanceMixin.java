@@ -116,8 +116,31 @@ public abstract class VestalihyGuidanceMixin {
     /** Per tick acceleration towards the top speed of the round. */
     private static final double ACCELERATION = 0.12;
 
-    @Shadow
-    protected abstract double getMaxSpeed();
+    /**
+     * 取目标类的最大速度：不用 {@code @Shadow} —— 目标类在别的整合包里可能没有这个方法
+     * （1.70.6 + Sinytra Connector 实测会 MixinApplyError 直接崩启动），
+     * 所以改成"方法 → 字段 → NaN"的反射兜底，拿不到就完全不干预原行为。
+     */
+    private double firecontrolcompat$maxSpeed(Object self) {
+        try {
+            var method = self.getClass().getMethod("getMaxSpeed");
+            method.setAccessible(true);
+            return ((Number) method.invoke(self)).doubleValue();
+        } catch (Throwable ignored) {
+            // 继续尝试字段
+        }
+        try {
+            var field = self.getClass().getDeclaredField("maxSpeed");
+            field.setAccessible(true);
+            Object value = field.get(self);
+            if (value instanceof Number number) {
+                return number.doubleValue();
+            }
+        } catch (Throwable ignored) {
+            // 取不到就返回 NaN
+        }
+        return Double.NaN;
+    }
 
     @Inject(method = "guideMissile", at = @At("HEAD"), cancellable = true)
     private void firecontrolcompat$fireControlGuidance(CallbackInfo ci) {
@@ -130,7 +153,10 @@ public abstract class VestalihyGuidanceMixin {
         SubLevel subLevel = containingSubLevel(self);
         Vec3 worldVelocity = MianbaoMissileCompat.getWorldVelocity(self);
         double speed = worldVelocity.length();
-        double maxSpeed = this.getMaxSpeed();
+        double maxSpeed = this.firecontrolcompat$maxSpeed(this);
+        if (Double.isNaN(maxSpeed)) {
+            return;      // 取不到就完全不干预（原行为）
+        }
         if (speed < maxSpeed) {
             speed = Math.min(maxSpeed, speed + ACCELERATION);
         }

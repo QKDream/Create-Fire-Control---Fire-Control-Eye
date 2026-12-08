@@ -242,6 +242,13 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             "MianbaoCruiseRackAircraftCompatMixin",
             "MianbaoCruiseRackSpeedMixin",
             "MianbaoBombRackAircraftCompatMixin",
+            // 中型火箭炮的装填入口（MediumrocketpodreloadProcedure）是面包学的类，absent 就没有目标
+            "MediumRocketDepthChargeLoadMixin",
+            // 中型火箭炮的**开火**入口。交接点名的是 Medium_rockets_launcher_fireProcedure，
+            // 但整包常量池扫描证明那个 procedure 在 2.7.0 里没有任何调用方（死代码）；活着的是
+            // MediumrocketpodgoProcedure（MediumrocketslauncherBlock#neighborChanged 调它），
+            // 它的物品闸只认面包学自己的两种 rockets，这条分支让槽 0 的深弹打出去。
+            "MediumRocketDepthChargeFireMixin",
             // The aircraft-side anti-tank release: 面包学's air-release anti-tank rack (the two
             // "反坦克导弹发射器" blocks 火控学 does not know as ground launchers) is made bindable
             // as an aircraft rack here, and the release itself is the pack's own go procedure.
@@ -288,6 +295,35 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             "TracksRunningGearMixin", "tracks");
 
     private static final String FIRE_CONTROL = "create_fire_control";
+
+    /**
+     * Hooks that only have a target (and only resolvable types) while fire control is installed.
+     *
+     * <p>{@code RocketHeadAimProbeMixin} imports {@code StabilizerControllerBlockEntity} and
+     * {@code BindingSlot} directly, so without fire control it cannot be loaded at all — the gate is
+     * what keeps the rest of the mod loading.</p>
+     */
+    private static final Set<String> FIRE_CONTROL_CONTROLLER_MIXINS = Set.of(
+            "RocketHeadAimProbeMixin",
+            "RocketHeadAimFallbackMixin",
+            // 客户端窄分支：目标类 ClientAimState 也是火控学的类，缺席就没有目标
+            "ClientHeadAimFallbackMixin",
+            // 火控学的"虚拟开火信号"与"火箭巢开火"两个入口
+            "CannonMountVirtualFireDepthChargeMixin",
+            "RocketPodFireDepthChargeMixin",
+            "RocketHeDepthChargeMixin",
+            // silo 延迟发射：两个 class 都是面包学的，absent 就没有目标
+            "SiloHatchAmmoMixin",
+            // 数据链节点的扳手绑定入口（报告 ⑤）。它 import 了 StabilizerBindingHandler，
+            // 火控学缺席时混入层解析不了 ⇒ 跟着火控学的存在一起开关。
+            // 注意：这条**不**占用上游任何 BindingSlot（不用 FORWARD_INDICATOR），
+            // 只是在 HEAD 处把"右键数据链节点"这一下接过来，见 DatalinkBinding。
+            "StabilizerBindingCandidatesInvoker",
+            "DatalinkBindingHandlerMixin",
+            // 连接显示器的发导弹入口探针（只读）：显示器最终调到
+            // MianbaoAirDefenseCompat.fireOne(Level, BindingRef)，而我们已经挂钩了那个两参重载，
+            // 所以"打不出去"只可能是显示器在调用之前自己返回。这条探针把前置条件打出来。
+            "DisplayMissileFireProbeMixin");
 
     /** 0.8 asks {@code WeaponType#displayName}; 0.7 had a private helper. */
     private static final Set<String> WEAPON_NAME_MODERN_MIXINS = Set.of(
@@ -362,6 +398,9 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
         }
         if (MIANBAO_MIXINS.contains(name)) {
             return mianbao();
+        }
+        if (FIRE_CONTROL_CONTROLLER_MIXINS.contains(name)) {
+            return modLoaded(FIRE_CONTROL);
         }
         if (APS_BLACKOUT_MIXIN.equals(name)) {
             return mianbao();

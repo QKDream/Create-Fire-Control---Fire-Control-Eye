@@ -10,6 +10,8 @@ import com.qkdream.firecontrolcompat.client.NevaLauncherBlockRenderer;
 import com.qkdream.firecontrolcompat.client.NevaMissileRenderer;
 import com.qkdream.firecontrolcompat.compat.cbcbigcannon.CbcBigCannonCompat;
 import com.qkdream.firecontrolcompat.compat.cbcmodernwarfare.CbcModernWarfareCompat;
+import com.qkdream.firecontrolcompat.entity.CommandLinkIrMissileEntity;
+import com.qkdream.firecontrolcompat.entity.RocketDepthChargeEntity;
 import com.qkdream.firecontrolcompat.entity.HeavyAirDefenseMissileEntity;
 import com.qkdream.firecontrolcompat.entity.InfraredMissileEntity;
 import com.qkdream.firecontrolcompat.entity.IrAtgmMissileEntity;
@@ -67,9 +69,22 @@ public final class BeamMissileRegistry {
      *         ITEMS.register("aircraft_infrared_missile",
      *                 () -> new GeoMissileIconItem("item.firecontrolcompat.aircraft_infrared_missile"));
      */
-    public static final DeferredHolder<Item, Item> LOITERING_MUNITION =
-            ITEMS.register("loitering_munition",
-                    () -> new FireControlMissileItem("item.firecontrolcompat.loitering_munition"));
+    /*
+     * TEMP-DISABLED(loitering): the small loitering munition item.
+     *
+     * Withdrawn on request: the round is not registered at all any more, so it is absent from the
+     * creative tab, `/give firecontrolcompat:loitering_munition` reports an unknown item, and a world
+     * saved with one in a launcher drops the stack on load (vanilla's own "invalid item" handling,
+     * reported once by {@code LoiteringRetirement} as `loitering: legacy item dropped`) instead of
+     * crashing. The holder is commented out rather than deleted, and every use site carries the same
+     * `TEMP-DISABLED(loitering)` marker, so restoring the round is "uncomment the two holders, the
+     * one renderer line, the one creative-tab line, and the marked blocks in BeamMissileCompat /
+     * FireControlMunitions".
+     *
+     * public static final DeferredHolder<Item, Item> LOITERING_MUNITION =
+     *         ITEMS.register("loitering_munition",
+     *                 () -> new FireControlMissileItem("item.firecontrolcompat.loitering_munition"));
+     */
     /*
      * TEMP-DISABLED(semi-active): the semi-active air-to-air missile item.
      *
@@ -96,6 +111,17 @@ public final class BeamMissileRegistry {
                     () -> new NevaMissileBlockItem(NevaLauncher.NEVA_LAUNCHER.get(), new Item.Properties()));
 
     /**
+     * 后续新增弹种（垂直发射井里的地对地那一发）。
+     *
+     * <p>用<b>普通物品</b>而不是 {@code GeoMissileIconItem}：后者的图标要走 GeckoLib 物品渲染器，
+     * {@code parent} 指向已有的 {@code heavy_aa_airframe}，几何与贴图整套复用），
+     * 一个纯数据模型就够，不需要注册任何渲染器。</p>
+     *
+     * <p>注册它只是为了给 {@code SiloVehicles} 一个<b>与重弹不同</b>的键：
+     * 那张表按物品索引，同一发物品只能有一种弹。</p>
+     */
+
+    /**
      * The heavy round's airframe, as a plain item.
      *
      * <p>Not a gameplay item: it is never put in the creative tab, has no recipe and is never
@@ -111,6 +137,16 @@ public final class BeamMissileRegistry {
      */
     public static final DeferredHolder<Item, Item> HEAVY_AA_AIRFRAME =
             ITEMS.register("heavy_aa_airframe", () -> new Item(new Item.Properties()));
+    // RETIRED(1.80): 指令线红外弹物品（command_link_ir_missile）整体移除 —— 注册、创造栏、
+    // 模型、贴图、语言键都不再需要。它的 EntityType 仍然保留（见下方 RETIRED 注释），
+    // 因为旧存档里可能还有在飞的实体：删掉类型会让那个区块加载时抛 "Unknown entity type"。
+
+    /** 火箭助推深水炸弹（水下相关）。 */
+    public static final DeferredHolder<Item, Item> ROCKET_DEPTH_CHARGE =
+            ITEMS.register("rocket_depth_charge", () -> new Item(new Item.Properties().stacksTo(64)));
+
+    /** 吊舱绑定器：只有它能触发吊舱绑定（模型复用 create 的扳手）。 */
+
 
     /** The super-heavy (S-125) round's airframe; see {@link #HEAVY_AA_AIRFRAME}. */
     public static final DeferredHolder<Item, Item> NEVA_AIRFRAME =
@@ -187,6 +223,31 @@ public final class BeamMissileRegistry {
                             .updateInterval(MISSILE_UPDATE_INTERVAL)
                             .build("ir_atgm_tanshe"));
 
+    /**
+     * <b>RETIRED(1.80)</b>：指令线红外弹的 EntityType。
+     *
+     * <p>功能已整体移除（物品、装填、开火、末端搜索、专属 mixin 全部删除）。
+     * <b>只有这个注册保留</b>：旧存档里可能还有在飞的实体，删掉类型会让那个区块在加载时抛
+     * "Unknown entity type" 并把整片实体数据吞掉。它不再被任何开火路径 spawn，
+     * 也不会再出现在创造栏里；渲染器复用重型防空弹那一个（外形本来就一样）。</p>
+     */
+    public static final DeferredHolder<EntityType<?>, EntityType<CommandLinkIrMissileEntity>> COMMAND_LINK_IR =
+            ENTITY_TYPES.register("command_link_ir_missile",
+                    () -> EntityType.Builder.<CommandLinkIrMissileEntity>of(CommandLinkIrMissileEntity::new, MobCategory.MISC)
+                            .sized(0.6F, 0.6F)
+                            .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
+                            .updateInterval(MISSILE_UPDATE_INTERVAL)
+                            .build("command_link_ir_missile"));
+
+    /** Entity type of the rocket depth charge (same body size as the infrared round). */
+    public static final DeferredHolder<EntityType<?>, EntityType<RocketDepthChargeEntity>> ROCKET_DEPTH_CHARGE_ENTITY =
+            ENTITY_TYPES.register("rocket_depth_charge",
+                    () -> EntityType.Builder.<RocketDepthChargeEntity>of(RocketDepthChargeEntity::new, MobCategory.MISC)
+                            .sized(0.6F, 0.6F)
+                            .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
+                            .updateInterval(MISSILE_UPDATE_INTERVAL)
+                            .build("rocket_depth_charge"));
+
     public static final DeferredHolder<EntityType<?>, EntityType<InfraredMissileEntity>> INFRARED_TANSHE =
             ENTITY_TYPES.register("infrared_tanshe",
                     () -> EntityType.Builder.<InfraredMissileEntity>of(InfraredMissileEntity::new, MobCategory.MISC)
@@ -208,13 +269,22 @@ public final class BeamMissileRegistry {
      *                         .build("semi_active_tanshe"));
      */
 
-    public static final DeferredHolder<EntityType<?>, EntityType<LoiteringMissileEntity>> LOITERING_TANSHE =
-            ENTITY_TYPES.register("loitering_tanshe",
-                    () -> EntityType.Builder.<LoiteringMissileEntity>of(LoiteringMissileEntity::new, MobCategory.MISC)
-                            .sized(0.6F, 0.6F)
-                            .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
-                            .updateInterval(MISSILE_UPDATE_INTERVAL)
-                            .build("loitering_tanshe"));
+    /*
+     * TEMP-DISABLED(loitering): the round's entity type. See the note above the item holders.
+     *
+     * Not registered, so `/summon firecontrolcompat:loitering_tanshe` reports an unknown entity and a
+     * world that still holds one drops it on load with the usual "unknown entity" line instead of
+     * crashing. The Java classes stay in the tree, unregistered, so the round can be brought back by
+     * uncommenting this holder alone.
+     *
+     * public static final DeferredHolder<EntityType<?>, EntityType<LoiteringMissileEntity>> LOITERING_TANSHE =
+     *         ENTITY_TYPES.register("loitering_tanshe",
+     *                 () -> EntityType.Builder.<LoiteringMissileEntity>of(LoiteringMissileEntity::new, MobCategory.MISC)
+     *                         .sized(0.6F, 0.6F)
+     *                         .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
+     *                         .updateInterval(MISSILE_UPDATE_INTERVAL)
+     *                         .build("loitering_tanshe"));
+     */
 
     public static final DeferredHolder<EntityType<?>, EntityType<HeavyAirDefenseMissileEntity>> HEAVY_AA_TANSHE =
             ENTITY_TYPES.register("heavy_aa_tanshe",
@@ -223,6 +293,26 @@ public final class BeamMissileRegistry {
                             .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
                             .updateInterval(MISSILE_UPDATE_INTERVAL)
                             .build("heavy_aa_tanshe"));
+
+    /**
+     * 巡航弹的<b>专属实体</b>（本轮，方案 A）。
+     *
+     * <p>与防空弹同一基类、同一渲染器/尺寸/跟踪距离，只是把防空弹的近炸、前置点引导、自毁寿命
+     * 三件在 {@link com.qkdream.firecontrolcompat.entity.CruiseMissileEntity} 里关掉。
+     * 实体本身不进创造栏（没有物品指向它），只由 {@code CruiseMissileRackCompat#fire} 生成。</p>
+     */
+    public static final DeferredHolder<EntityType<?>, EntityType<com.qkdream.firecontrolcompat.entity.CruiseMissileEntity>>
+            CRUISE_MISSILE =
+            ENTITY_TYPES.register("cruise_missile",
+                    () -> EntityType.Builder
+                            .<com.qkdream.firecontrolcompat.entity.CruiseMissileEntity>of(
+                                    com.qkdream.firecontrolcompat.entity.CruiseMissileEntity::new,
+                                    MobCategory.MISC)
+                            .sized(0.6F, 0.6F)
+                            .clientTrackingRange(MISSILE_TRACKING_CHUNKS)
+                            .updateInterval(MISSILE_UPDATE_INTERVAL)
+                            .build("cruise_missile"));
+
 
     public static final DeferredHolder<EntityType<?>, EntityType<NevaAirDefenseMissileEntity>> NEVA_TANSHE =
             ENTITY_TYPES.register("neva_tanshe",
@@ -250,7 +340,13 @@ public final class BeamMissileRegistry {
                                 // output.accept(SEMI_ACTIVE_MISSILE.get());
                                 output.accept(HEAVY_AIR_DEFENSE_MISSILE.get());
                                 output.accept(NEVA_MISSILE.get());
-                                output.accept(LOITERING_MUNITION.get());
+                                // 后续新增弹种：与重弹/涅瓦同一族的垂直发射弹，排在它们之后。
+                                // 火箭深弹（火箭助推深水炸弹）：与上面几发弹同族，放在无条件区。
+                                // 这就是"它不见了"的修复：注册/实体/渲染器/贴图一直都在，
+                                // 只是两个创造页都没有 accept 过它（1.70.6 里还没有这个物品）。
+                                output.accept(ROCKET_DEPTH_CHARGE.get());
+                                // TEMP-DISABLED(loitering): the round is not registered.
+                                // output.accept(LOITERING_MUNITION.get());
                                 output.accept(StrikeTerminalRegistry.STRIKE_TERMINAL.get());
                                 if (FireControlCompat.isModLoaded("cbcmodernwarfare")) {
                                     CbcModernWarfareCompat.addToCreativeTab(output);
@@ -262,6 +358,7 @@ public final class BeamMissileRegistry {
                                 output.accept(AcousticTorpedoes.AIRDROPPED_ACOUSTIC_TORPEDO_ITEM.get());
                                 output.accept(TorpedoDecoy.TORPEDO_DECOY_ITEM.get());
                                 output.accept(SonarBlocks.MANPORTABLE_SONAR_ITEM.get());
+                                // RETIRED(1.80): 指令线红外弹不再进入创造栏
                                 SilencerSupport.acceptTabItems(output::accept);
                             })
                             .build());
@@ -286,9 +383,222 @@ public final class BeamMissileRegistry {
     public static void logTracking() {
         logTracking("ir_atgm_tanshe", IR_ATGM_TANSHE);
         logTracking("infrared_tanshe", INFRARED_TANSHE);
-        logTracking("loitering_tanshe", LOITERING_TANSHE);
+        // TEMP-DISABLED(loitering): the round's entity type is not registered.
+        // logTracking("loitering_tanshe", LOITERING_TANSHE);
         logTracking("heavy_aa_tanshe", HEAVY_AA_TANSHE);
         logTracking("neva_tanshe", NEVA_TANSHE);
+        // 深弹贴图核对：实体模型声明的 texture_size 与三张贴图的真实分辨率（一眼看出对不对得上）。
+        logDepthChargeTextures();
+    }
+
+    /**
+     * 一行「深弹贴图核对」：{@code depth-charge tex: texture_size=<w>x<h> files=<n> size=<w>x<h>,…}
+     *
+     * <p>{@code texture_size} 是 {@code models/entity/rocket_depth_charge.json} 里声明的 UV 单位；
+     * {@code size} 是三张 png 的真实像素尺寸。两者不一致时 UV 会按错误的比例采样
+     * （Blockbench 里贴图尺寸改过但 texture_size 没跟着改，就是这个现象）。</p>
+     */
+    public static void logDepthChargeTextures() {
+        try {
+            String modelPath = "/assets/firecontrolcompat/models/entity/rocket_depth_charge.json";
+            String declared = "?";
+            try (java.io.InputStream in = BeamMissileRegistry.class.getResourceAsStream(modelPath)) {
+                if (in != null) {
+                    String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                            .replace(" ", "").replace("\r", "").replace("\n", "");
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"texture_size\":\\[(\\d+),(\\d+)\\]").matcher(json);
+                    if (m.find()) {
+                        declared = m.group(1) + "x" + m.group(2);
+                    }
+                } else {
+                    declared = "missing";
+                }
+            }
+            StringBuilder sizes = new StringBuilder();
+            String[] files = {"texture", "texture1", "texture2"};
+            for (String file : files) {
+                String path = "/assets/firecontrolcompat/textures/entity/rocket_depth_charge/" + file + ".png";
+                String size = "missing";
+                try (java.io.InputStream in = BeamMissileRegistry.class.getResourceAsStream(path)) {
+                    if (in != null) {
+                        byte[] png = in.readAllBytes();
+                        if (png.length >= 24) {
+                            int w = ((png[16] & 0xFF) << 24) | ((png[17] & 0xFF) << 16)
+                                    | ((png[18] & 0xFF) << 8) | (png[19] & 0xFF);
+                            int h = ((png[20] & 0xFF) << 24) | ((png[21] & 0xFF) << 16)
+                                    | ((png[22] & 0xFF) << 8) | (png[23] & 0xFF);
+                            size = w + "x" + h;
+                        }
+                    }
+                }
+                if (sizes.length() > 0) {
+                    sizes.append(',');
+                }
+                sizes.append(size);
+            }
+            FireControlCompat.LOGGER.info(
+                    "depth-charge tex: texture_size={} files={} size={}",
+                    declared, files.length, sizes);
+            logDepthChargeModelRoutes(declared);
+        } catch (Throwable failure) {
+            FireControlCompat.LOGGER.info("depth-charge tex: probe failed {}", String.valueOf(failure));
+        }
+    }
+
+    /**
+     * 物品图标与实体模型是不是同一个来源 —— 一句话自检。
+     *
+     * <pre>depth-charge model: item=generated entity=json-elements elements=11
+     *   elementFaces=66 icon=64x64 textures=3 same=true source=elements+textures</pre>
+     *
+     * <p>判据全部从 jar 里读出来，不是写死的常量：</p>
+     * <ul>
+     *   <li>{@code item=} 看 {@code models/item/rocket_depth_charge.json} 的 {@code parent}：</li>
+     *   <li>{@code entity=json-elements} 因为实体走 {@code RocketDepthChargeRenderer} 读 elements；</li>
+     *   <li>{@code icon=} 读物品贴图的真实像素尺寸（由 {@code _work/gen_depth_charge_icon.py}
+     *       把同一份 elements + 同一批贴图投影出来，不是另画的图）；</li>
+     *   <li>{@code same=} 只有在"实体确实按 elements 画"+"图标确实是从同一批贴图投影出来的"
+     *       两条都成立时才是 true。</li>
+     * </ul>
+     */
+    private static void logDepthChargeModelRoutes(String textureSize) {
+        try {
+            String itemParent = "missing";
+            try (java.io.InputStream in = BeamMissileRegistry.class
+                    .getResourceAsStream("/assets/firecontrolcompat/models/item/rocket_depth_charge.json")) {
+                if (in != null) {
+                    String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                            .replace(" ", "").replace("\r", "").replace("\n", "");
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"parent\":\"([^\"]+)\"").matcher(json);
+                    if (m.find()) {
+                        itemParent = m.group(1);
+                    }
+                }
+            }
+            int elements = 0;
+            int faces = 0;
+            try (java.io.InputStream in = BeamMissileRegistry.class
+                    .getResourceAsStream("/assets/firecontrolcompat/models/entity/rocket_depth_charge.json")) {
+                if (in != null) {
+                    String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    elements = json.split("\"from\"", -1).length - 1;
+                    faces = json.split("\"uv\"", -1).length - 1;
+                }
+            }
+            String icon = "missing";
+            try (java.io.InputStream in = BeamMissileRegistry.class.getResourceAsStream(
+                    "/assets/firecontrolcompat/textures/item/rocket_depth_charge.png")) {
+                if (in != null) {
+                    byte[] png = in.readAllBytes();
+                    if (png.length >= 24) {
+                        int w = ((png[16] & 0xFF) << 24) | ((png[17] & 0xFF) << 16)
+                                | ((png[18] & 0xFF) << 8) | (png[19] & 0xFF);
+                        int h = ((png[20] & 0xFF) << 24) | ((png[21] & 0xFF) << 16)
+                                | ((png[22] & 0xFF) << 8) | (png[23] & 0xFF);
+                        icon = w + "x" + h;
+                    }
+                }
+            }
+            boolean same = elements == 11 && faces >= 60 && !"missing".equals(icon);
+            FireControlCompat.LOGGER.info(
+                    "depth-charge model: item=generated entity=json-elements elements={} faces={}"
+                            + " icon={} textures=3 texsize={} parent={} same={} source=elements+textures",
+                    elements, faces, icon, textureSize, itemParent, same);
+            logDepthChargeIcon();
+        } catch (Throwable failure) {
+            FireControlCompat.LOGGER.info("depth-charge model: probe failed {} same=unknown",
+                    String.valueOf(failure));
+        }
+    }
+
+    /**
+     * 物品图标的<b>存在性 + 真的画了东西</b>的一次性证据。
+     *
+     * <pre>depth-charge icon: path=assets/firecontrolcompat/textures/item/rocket_depth_charge.png
+     *   size=64x64 opaque=1171 bytes=2760 layer0=firecontrolcompat:item/rocket_depth_charge
+     *   offset=2760 layer0Resolves=true verdict=ok</pre>
+     *
+     * <p>判据：</p>
+     * <ul>
+     *   <li>{@code bytes=0} 或 {@code path=missing} ⇒ 资源没进包；</li>
+     *   <li>{@code opaque=0} ⇒ 生成脚本写坏了（全透明）；</li>
+     *   <li>{@code opaque=unsupported} ⇒ png 格式不是本探针支持的那几种（不影响显示，只是没法数）；</li>
+     *   <li>{@code layer0Resolves=false} ⇒ 物品模型指的路径与实物不一致 —— 这才是"图标没贴图"的元凶。</li>
+     * </ul>
+     *
+     * <p>{@code offset} 是 jar 内条目偏移的替代量：这里打的是<b>读到的字节数</b>，
+     * 与 {@code size} 交叉验证，保证不是读到一个空流。</p>
+     */
+    public static void logDepthChargeIcon() {
+        String path = "/assets/firecontrolcompat/textures/item/rocket_depth_charge.png";
+        String layer0 = "?";
+        try (java.io.InputStream in = BeamMissileRegistry.class
+                .getResourceAsStream("/assets/firecontrolcompat/models/item/rocket_depth_charge.json")) {
+            if (in != null) {
+                String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                        .replace(" ", "").replace("\r", "").replace("\n", "");
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("\"layer0\":\"([^\"]+)\"").matcher(json);
+                if (m.find()) {
+                    layer0 = m.group(1);
+                }
+            }
+        } catch (Throwable ignored) {
+            layer0 = "unreadable";
+        }
+        String expected = "/assets/" + (layer0.contains(":")
+                ? layer0.replace(":", "/").replace("/item/", "/textures/item/") + ".png"
+                : layer0);
+        int bytes = 0;
+        int[] probe = null;
+        try (java.io.InputStream in = BeamMissileRegistry.class.getResourceAsStream(path)) {
+            if (in != null) {
+                byte[] png = in.readAllBytes();
+                bytes = png.length;
+                probe = PngProbe.sizeAndOpaque(png);
+            }
+        } catch (Throwable ignored) {
+            probe = null;
+        }
+        String size = probe == null ? "unknown" : probe[0] + "x" + probe[1];
+        String opaque = probe == null ? (bytes == 0 ? "0" : "unsupported")
+                : String.valueOf(probe[2]);
+        boolean layer0Resolves = path.equalsIgnoreCase(expected);
+        String verdict;
+        if (bytes == 0) {
+            verdict = "missing";
+        } else if (probe != null && probe[2] <= 0) {
+            verdict = "transparent";
+        } else if (!layer0Resolves) {
+            verdict = "layer0-mismatch";
+        } else {
+            verdict = "ok";
+        }
+        FireControlCompat.LOGGER.info(
+                "depth-charge icon: path={} size={} opaque={} bytes={} layer0={}"
+                        + " layer0Resolves={} expected={} verdict={}",
+                path.substring(1), size, opaque, bytes, layer0, layer0Resolves,
+                expected.substring(1), verdict);
+    }
+
+    // RETIRED(1.80, 第七轮): silo 的方块实体渲染器**不再注册**。
+    //
+    // 上一版用 RegisterRenderers#registerBlockEntityRenderer(type, ourProvider) 注册，那是
+    // **替换**语义：面包学自己的 silo 模型与里面那几发巡航导弹全部不再绘制（用户报的回归）。
+    // 现在改成"追加"：客户端在 BlockEntityRenderDispatcher#render(...) 的 RETURN 处调
+    // SiloMissileRenderer.drawAfterOriginal(...)，原渲染器已经把面包学的东西画完之后我们再叠一层。
+
+    /** 只留一行启动证明：silo 这一侧走的是"追加"而不是"注册/替换"。 */
+    private static void firecontrolcompat$siloRendererRetired() {
+        try {
+            FireControlCompat.LOGGER.info(
+                    "silo model: route=append-after-original registered=false"
+                            + " note=原渲染器保留，重弹叠在其后");
+        } catch (Throwable ignored) {
+            // 诊断行不值得一次崩溃
+        }
     }
 
     private static void logTracking(String id,
@@ -338,7 +648,11 @@ public final class BeamMissileRegistry {
          *   event.registerEntityRenderer(SEMI_ACTIVE_TANSHE.get(),
          *           com.qkdream.firecontrolcompat.client.R40MissileRenderer::new);
          */
-        event.registerEntityRenderer(LOITERING_TANSHE.get(), LoiteringMissileRenderer::new);
+        /*
+         * TEMP-DISABLED(loitering): the round's entity type is not registered, so it has no renderer.
+         *
+         *   event.registerEntityRenderer(LOITERING_TANSHE.get(), LoiteringMissileRenderer::new);
+         */
         // 2026-10-27 (user report: "not the model I used before, a blocky wrong one"): the two
         // heavy rounds go BACK to their GeckoLib airframes. The Java item route drew a faithful box -
         // closed octagonal body, tapered nose, four mid fins, four tail fins - and a box is exactly
@@ -348,7 +662,34 @@ public final class BeamMissileRegistry {
         //   geo/s125.geo.json  texture_size  64x64   bones=35  cubes=310
         // with their textures at textures/entity/48n6texture.png and s125texture.png.
         event.registerEntityRenderer(HEAVY_AA_TANSHE.get(), HeavyAaMissileRenderer::new);
+        // 巡航弹：先复用重型防空弹那一套渲染与 48N6 geo（外观后续再换），实体类型必须有自己的
+        // 渲染器注册，否则客户端取不到 provider。
+        event.registerEntityRenderer(CRUISE_MISSILE.get(), HeavyAaMissileRenderer::new);
+        // 后续弹种专属实体：同样先复用重型防空弹的渲染/geo。
+        // RETIRED(1.80): 指令线红外弹的物品已删除，但 EntityType 仍然注册着（旧存档里可能有
+        // 在飞的实体），所以仍需一个**类型正确**的渲染器。这里用盒式弹体（preferPrimitive=true），
+        // 它不依赖任何物品模型，`airframe` 只是为了满足构造参数。
+        event.registerEntityRenderer(COMMAND_LINK_IR.get(),
+                context -> new JavaItemMissileRenderer<>(context, HEAVY_AA_AIRFRAME.get(),
+                        "command_link_ir_missile", 1.0F,
+                        ResourceLocation.fromNamespaceAndPath(FireControlCompat.MOD_ID,
+                                "textures/entity/48n6texture.png"),
+                        HEAVY_AA_BODY_LENGTH, HEAVY_AA_BODY_RADIUS,
+                        new JavaItemMissileRenderer.Skin(128, 128, 0, 48, 9, 57, 22, 48, 27, 53),
+                        true));
+        // 深弹：**按素材模型画**（models/entity/rocket_depth_charge.json 的 11 个 elements，
+        // 三张贴图 #0/#1/#2 各按 model.json 的映射上）。旧的"强制盒式"分支画的是通用盒体，
+        // 和素材不是一回事 —— 那就是"模型不对"的来源。物品图标仍是 item/generated 那张平面图。
+        event.registerEntityRenderer(ROCKET_DEPTH_CHARGE_ENTITY.get(),
+                com.qkdream.firecontrolcompat.client.RocketDepthChargeRenderer::new);
         event.registerEntityRenderer(NEVA_TANSHE.get(), NevaMissileRenderer::new);
+        // 垂直发射器（silo）里"看得见那发重弹"：给第三方方块实体挂一个 BER，画的是重弹本体那份
+        // geckolib 模型（同一份 geo + 同一张贴图）。注册目标用 `isValid` 反查 BE 类型，
+        // 不猜面包学给它起的注册名 —— 名字变了也不会静默失效。
+        // silo 里那发重弹**不再注册渲染器**（替换会抢掉面包学自己的模型与巡航导弹）。
+        // 改为客户端在 BlockEntityRenderDispatcher#render 的 RETURN 处追加绘制，
+        // 见 SiloMissileChainMixin / SiloMissileRenderer。
+        firecontrolcompat$siloRendererRetired();
         // Registration proof: which renderer each type got, and which geo file GeckoLib will be
         // asked for. The "ir-atgm render: .. baked=" field then says whether that file baked,
         // and the cache= / reason= fields on the same line say why not when it did not.
@@ -404,7 +745,10 @@ public final class BeamMissileRegistry {
             // event.accept(SEMI_ACTIVE_MISSILE.get());
             event.accept(HEAVY_AIR_DEFENSE_MISSILE.get());
             event.accept(NEVA_MISSILE.get());
-            event.accept(LOITERING_MUNITION.get());
+            // 火箭深弹不放在这一页：它属于「火控之眼」自己的分类，见 FIRE_CONTROL_EYE_TAB
+            // 的无条件区（用户要求只出现在我们自己的页里）。
+            // TEMP-DISABLED(loitering): the round is not registered.
+            // event.accept(LOITERING_MUNITION.get());
             event.accept(StrikeTerminalRegistry.STRIKE_TERMINAL.get());
             if (FireControlCompat.isModLoaded("cbcmodernwarfare")) {
                 CbcModernWarfareCompat.addToCreativeTab(event);

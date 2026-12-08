@@ -1,0 +1,1 @@
+{"variants":{"facing=north":{"model":"mianbaos_modernwarfare:block/portableantimissileradar"},"facing=south":{"model":"mianbaos_modernwarfare:block/portableantimissileradar","y":180},"facing=west":{"model":"mianbaos_modernwarfare:block/portableantimissileradar","y":270},"facing=east":{"model":"mianbaos_modernwarfare:block/portableantimissileradar","y":90}}}

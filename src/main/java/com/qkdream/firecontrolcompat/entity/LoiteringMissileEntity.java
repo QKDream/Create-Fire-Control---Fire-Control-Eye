@@ -53,7 +53,12 @@ public class LoiteringMissileEntity extends BeamRidingMissileEntity {
 
     @Override
     protected Item missileItem() {
-        return BeamMissileRegistry.LOITERING_MUNITION.get();
+        // TEMP-DISABLED(loitering): the item is not registered any more (see BeamMissileRegistry), so
+        // there is no stack to hand back. Air rather than null on purpose: the base constructor wraps
+        // this answer in an ItemStack ({@code setPickupItemStack}), and a null would be an NPE if the
+        // entity type were ever brought back before the item. The class itself stays compiled and
+        // unregistered, so this override cannot run in this build at all.
+        return net.minecraft.world.item.Items.AIR;
     }
 
     /** The native television handler drives the speed ramp; the base acceleration branch must stay out of the way. */

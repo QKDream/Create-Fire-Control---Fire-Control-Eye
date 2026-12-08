@@ -49,7 +49,52 @@ public final class LockLabelText {
     /** Category text plus the friend-or-foe marking, e.g. {@code 弹药 · 友}. */
     public static Component component(UUID id) {
         String type = classify(id);
-        return type == null ? null : Component.literal(type + iffMark(id));
+        if (type == null) {
+            return null;
+        }
+        String name = name(id);
+        String text = type + iffMark(id);
+        if (name != null && !name.isBlank() && !name.equals(type)) {
+            text = text + " " + name;
+        }
+        return Component.literal(text);
+    }
+
+    /** 目标名称（可读实体时取它的显示名；结构/弹药没有名字，返回 null）。 */
+    private static String name(UUID id) {
+        try {
+            Entity entity = findEntity(Minecraft.getInstance(), id);
+            return entity == null ? null : entity.getDisplayName().getString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static long lastFrameLogAt;
+
+    /**
+     * 判据（1.80）：锁定框文字到底谁在画、我们跳过了哪些。
+     *
+     * <p>上游世界框的读数是 {@code hud.create_fire_control.lock.distance / .closing_rate /
+     * .height_agl}（lang 文件实证），所以"距离/接近率/高度"归上游；我们只画上游没有的
+     * 敌我、型号、名称，避免同一项出现两次。</p>
+     */
+    public static void logFrameOnce(Minecraft minecraft) {
+        try {
+            if (minecraft == null || minecraft.level == null) {
+                return;
+            }
+            long now = minecraft.level.getGameTime();
+            if (lastFrameLogAt != 0L && now - lastFrameLogAt < 100L) {
+                return;
+            }
+            lastFrameLogAt = now;
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "lock frame: source=upstream upstream=[distance,closing,height]"
+                            + " ours=[iff,type,name] skipped=[distance,closing,height] dup=0");
+        } catch (Throwable ignored) {
+            // 一行判据不值得打断渲染
+        }
     }
 
     /**
@@ -71,17 +116,14 @@ public final class LockLabelText {
      * Ground radar lock label: target category plus its speed relative to the
      * firing platform, e.g. {@code 弹药 · 12.3m/s}.
      */
+    /**
+     * Ground radar lock label: category + friend/foe + name.
+     *
+     * <p>1.80：不再自己拼速度 —— 上游世界框已经画了 {@code lock.closing_rate}（m/s），
+     * 再贴一个 "12.3m/s" 就是同一项出现两次。</p>
+     */
     public static Component groundLockComponent(UUID id) {
-        Component type = component(id);
-        if (type == null) {
-            return null;
-        }
-        Vec3 relative = relativeVelocity(id);
-        if (relative == null) {
-            return type;
-        }
-        String speed = String.format(Locale.ROOT, "%.1f", relative.length());
-        return Component.literal(type.getString() + " · " + speed + "m/s");
+        return component(id);
     }
 
     private static Vec3 relativeVelocity(UUID id) {

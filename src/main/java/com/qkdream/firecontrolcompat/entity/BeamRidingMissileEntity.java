@@ -143,6 +143,20 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
     private static final double FUSE_SPEED_BONUS_MAX = 20.0;
     /** Heading error above which the wide steering allowance applies, in radians. */
     private static final double HARD_TURN_ANGLE = Math.toRadians(20.0);
+
+    /**
+     * 弹种：由我们自己的发射路径写入；{@code null} = 不是我们发射的弹，
+     * 一切按原行为（不覆盖速度/转向）。
+     */
+    private com.qkdream.firecontrolcompat.AaWeaponSlots.Kind firecontrolcompat$kind;
+
+    public void firecontrolcompat$setKind(com.qkdream.firecontrolcompat.AaWeaponSlots.Kind kind) {
+        this.firecontrolcompat$kind = kind;
+    }
+
+    public com.qkdream.firecontrolcompat.AaWeaponSlots.Kind firecontrolcompat$kind() {
+        return this.firecontrolcompat$kind;
+    }
     /** Speed a round has just after leaving a horizontal launcher, in blocks per tick. */
     private static final double FRESH_LAUNCH_SPEED = 2.0;
     /** Launch boost: for the first 0.5s the missile may turn at least this much per tick (>= 120 degrees total). */
@@ -216,6 +230,12 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
     /** Distance that step asked for, in blocks, before collisions had their say. */
     protected double lastPlannedStep;
 
+    /** 上一 tick 开始（= 上一次推进刚结束）时的坐标，跨区块取证用；null 表示还没推进过。 */
+    private Vec3 firecontrolcompat$advanceFrom;
+
+    /** 推进取证的计数：1 表示这一发还没打过行，之后每 20 计数打一行。 */
+    private int firecontrolcompat$advanceCount;
+
     /** Guidance top speed in blocks per tick. Beam missile: 34 (680 blocks/s, Mach 2). */
     protected double guidanceSpeed() {
         return GUIDANCE_SPEED;
@@ -245,6 +265,18 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
     /** Hard age limit in ticks, after which the round is discarded wherever it is. */
     protected int maxAgeTicks() {
         return AGE_LIMIT_TICKS;
+    }
+
+    /** 近炸距离的写入入口（本轮）：由发射方按 UI 设定塞进来，<=0 表示用默认。 */
+    public void firecontrolcompat$setProximityRadius(double range) {
+        if (range > 0.0D) {
+            this.proximityRadius = range;
+        }
+    }
+
+    /** 当前近炸距离，只给日志用。 */
+    public double firecontrolcompat$proximityRadius() {
+        return this.proximityRadius;
     }
 
     /** Proximity fuse range captured once at launch; overridable per missile. */
@@ -612,108 +644,70 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
     /** Engine age of a round flown mathematically, kept apart from the pack's own counter. */
     private static final String MATH_AGE_TAG = "firecontrolcompat:math_age";
 
+    
+
     /**
-     * One tick of guidance for a round that fire control is flying as a record.
+     * One throttled line saying how far the pack's own advance actually moved this round.
      *
-     * <p>A mathematically flown round <b>never joins the level</b>: {@code
-     * MathematicalMissileManager.capture} cancels the join event, so neither the level nor this
-     * class's own {@link #tick()} ever runs for it. That is exactly what the user asked for - the
-     * round exists as a position and a velocity on the server, and only its model is drawn, on the
-     * client - but it also takes the guidance away, because the guidance lived in {@code tick()}.</p>
+     * <p>现场是"重弹飞到已加载区块边界速度变 0，然后等寿命到点爆炸"。上游
+     * {@code MathematicalMissileManager} 是纯数学 + {@code setPos}，本身不申请区块票，
+     * 所以"跨区块为什么停"必须靠数据回答，不能靠猜：这一行把<b>上一 tick 的坐标</b>与
+     * <b>这一 tick 的坐标</b>相减，直接给出 {@code advance} 真正挪了多少，并顺带给出
+     * 那一刻的区块是否加载。</p>
      *
-     * <p>So this is the same body with the parts that need a real entity removed: no {@code
-     * super.tick()} (the pack's {@code MathematicalMissileManager.advance} moves the round, sweeps
-     * its path for terrain, structures and entities, and detonates it on impact), no in-ground
-     * discard (a record has no ground state), and no engine tag of the pack's (that curve is
-     * parked, see {@code MathGuidedMissiles}). What stays is the launch snapshot, the acceleration
-     * ramp, the steering, the orientation and the proximity fuse - everything that decides where
-     * the round goes and what it kills.</p>
+     * <ul>
+     *   <li>{@code step=ok} —— 挪了，且挪的距离和速度对得上；</li>
+     *   <li>{@code step=hold} —— 有速度但几乎没挪（被按住）；</li>
+     *   <li>{@code step=zero} —— 速度和位移都是 0（真停住了）。</li>
+     * </ul>
      *
-     * @param root the level the round is filed under; it is where the proximity fuse looks
+     * <p>限频：这一发第一行必打，之后每 20 计数一行。绝不每 tick 打 —— 每 tick 一行 INFO
+     * 会把物理帧拖下去（已经吃过一次亏）。</p>
      */
-    public void firecontrolcompat$mathTick(net.minecraft.server.level.ServerLevel root) {
-        if (root == null || this.firecontrolcompat$isMounted()) {
+    private void firecontrolcompat$reportAdvance(net.minecraft.server.level.ServerLevel root) {
+        Vec3 from = this.firecontrolcompat$advanceFrom;
+        this.firecontrolcompat$advanceFrom = this.position();
+        if (from == null) {
             return;
         }
-        if (this.launchPosition == null) {
-            this.launchPosition = this.position();
+        int count = ++this.firecontrolcompat$advanceCount;
+        if (count > 1 && count % 20 != 0) {
+            return;
         }
-        if (this.launchSpeed < 0.0) {
-            this.launchSpeed = this.getDeltaMovement().length();
-        }
-        if (!this.launchSettingsCaptured) {
-            this.launchSettingsCaptured = true;
-            this.proximityRadius = this.initialProximityRadius();
-        }
-        this.setNoGravity(true);
-        double engine = this.getPersistentData().getDouble(MATH_AGE_TAG) + 1.0;
-        this.getPersistentData().putDouble(MATH_AGE_TAG, engine);
-
-        // The pack's advance applies its own drag each tick, so the ramp has to be re-asserted
-        // here or the round coasts down instead of accelerating to its top speed.
-        //
-        // ...but only for a round nobody else is flying. Fire control's own air-defense guidance
-        // (MianbaoAirDefenseGuidanceHandler) drives an adopted round with
-        // `velocity = flightDirection * speedAtAge()`, where speedAtAge comes from its
-        // SpeedProfile(launchSpeed, 34.03, 200) - and its turn allowance is
-        // `13 deg * speedAtAge / 34.03` (MianbaoAirDefenseCompat.maxTurnRadians). Both numbers come
-        // from the same schedule, so the pair describes a turn radius of 34.03 / (13 deg) = 150
-        // blocks. Re-asserting this class's own ramp on top of that breaks the pair: the round then
-        // flies 2-4x faster than the schedule the turn law was derived for, which multiplies the
-        // turn radius by the same factor (340-385 blocks at ages 20-40 instead of 150). A heavy
-        // round launched from a ship at a contact 150-200 blocks away then physically cannot come
-        // round onto it: it climbs, sails past and buries itself in the ground, which is exactly the
-        // reported "the heavy anti-air missile does not hit anything on a Sable structure".
-        // tick() has always had this guard; mathTick() was written without it, so the two flights
-        // of the same round disagreed. See _work/sim_heavy_aa.py for the numbers.
-        if (!this.fireControlAirDefenseGuided()
-                && (this.sustainsCruiseSpeed() || engine <= ACCEL_TICKS)) {
-            double desired = this.accelerationTargetSpeed(engine);
-            Vec3 velocity = this.getDeltaMovement();
-            double speed = velocity.length();
-            if (speed > 1.0E-4 && speed < desired) {
-                this.setDeltaMovement(velocity.scale(desired / speed));
+        try {
+            Vec3 now = this.position();
+            Vec3 delta = this.getDeltaMovement();
+            double moved = now.distanceTo(from);
+            double speed = delta == null ? 0.0D : delta.length();
+            boolean loaded;
+            try {
+                loaded = root.isLoaded(net.minecraft.core.BlockPos.containing(now));
+            } catch (Throwable ignored) {
+                loaded = true;
             }
-        }
-
-        Vec3 point = this.firecontrolcompat$leadPoint();
-        if (point == null) {
-            point = this.guidancePoint();
-        }
-        if (point != null) {
-            this.steerTowardPoint(point, engine);
-        }
-        this.traceGuidance(point, engine);
-        this.firecontrolcompat$faceVelocity();
-        // Same line as the entity path (see tick()): the mathematical tick is the only tick a
-        // captured heavy round has, so without this call the two rounds the user reports on would
-        // have no navigation readout at all in a mathematical session.
-        com.qkdream.firecontrolcompat.HeavyAaNav.report(this);
-
-        Vec3 to = this.position();
-        this.lastPlannedStep = this.getDeltaMovement().length();
-        // The mathematical tick is the only tick a captured round has, so the flight distance the
-        // safety fuse counts is accumulated here as well as in tick(). Both calls are guarded by the
-        // round's tick number, so one flight step is never counted twice.
-        this.firecontrolcompat$accumulateFlight();
-        Vec3 from = this.firecontrolcompat$fuzeFrom(to);
-        this.lastFuzePosition = to;
-        // Same both-sides report as tick() (see the comment there).
-        boolean safetyArmed = this.firecontrolcompat$armed();
-        reportSafetyFuse(this, safetyArmed ? "armed" : "fuse");
-        if (safetyArmed) {
-            Vec3 armedFrom = this.stillOnLauncher() ? null : this.clipSegmentPastArmDistance(from, to);
-            if (armedFrom != null) {
-                ProximityHit hit = this.findProximityTarget(armedFrom, to);
-                if (hit != null) {
-                    this.detonate(hit.position(), hit.cause);
-                    return;
-                }
+            String step;
+            if (moved < 1.0E-6D) {
+                step = speed < 1.0E-6D ? "zero" : "hold";
+            } else if (speed > 1.0E-4D && moved < speed * 0.5D) {
+                step = "hold";
+            } else {
+                step = "ok";
             }
+            String reason = !loaded ? "chunk-unloaded" : ("zero".equals(step) ? "advance-no-move" : "-");
+            FireControlCompat.LOGGER.info(
+                    "heavy-flight: adv round={} tick={} pos={} delta={} step={} planned={} changed={} chunk={} reason={}",
+                    this.getUUID(), this.tickCount, format(now), format(delta), step,
+                    String.format(java.util.Locale.ROOT, "%.2f", this.lastPlannedStep),
+                    String.format(java.util.Locale.ROOT, "%.2f", moved), loaded, reason);
+        } catch (Throwable ignored) {
+            // 取证失败不影响飞行
         }
-        if (engine > this.maxLifetimeTicks()) {
-            this.detonate(to, "lifetime");
-        }
+    }
+
+    /** {@code x,y,z} with one decimal, for the flight lines. */
+    private static String format(Vec3 vector) {
+        return vector == null ? "none"
+                : String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f", vector.x, vector.y, vector.z);
     }
 
     /** Whether this missile has the 0.5s low-speed high-agility launch boost (beam-riding missile only). */
@@ -1006,6 +1000,11 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
         }
         Vec3 contactVelocity = targetVelocity == null || !finite(targetVelocity) ? Vec3.ZERO : targetVelocity;
         double topSpeed = this.guidanceSpeed();
+        com.qkdream.firecontrolcompat.AaMissileProfiles.Profile firecontrolcompat$profile =
+                com.qkdream.firecontrolcompat.AaMissileProfiles.of(this.firecontrolcompat$kind);
+        if (firecontrolcompat$profile != null) {
+            topSpeed = firecontrolcompat$profile.blocksPerTick();   // 直接等于表值（85 / 51 格/tick）
+        }
         if (!(topSpeed > 1.0E-4) || !Double.isFinite(topSpeed)) {
             topSpeed = 1.0E-4;
         }
@@ -1067,6 +1066,11 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
             return 0.0;
         }
         double topSpeed = this.guidanceSpeed();
+        com.qkdream.firecontrolcompat.AaMissileProfiles.Profile firecontrolcompat$profile =
+                com.qkdream.firecontrolcompat.AaMissileProfiles.of(this.firecontrolcompat$kind);
+        if (firecontrolcompat$profile != null) {
+            topSpeed = firecontrolcompat$profile.blocksPerTick();   // 直接等于表值（85 / 51 格/tick）
+        }
         boolean guided = this.fireControlAirDefenseGuided();
         int engine = (int) Math.floor(this.getPersistentData().getDouble("fadongji1"));
         double speed = this.getDeltaMovement().length();
@@ -1127,7 +1131,12 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
         // radians. The velocity direction is slerped toward the target by at
         // most that angle, so hard target passes become smooth arcs.
         double maxTurnRadians = this.guidanceOverloadG() * 9.8 / 400.0 / speed;
-        if (distance <= TERMINAL_STEER_DISTANCE || angle >= HARD_TURN_ANGLE) {
+        // 这里离 topSpeed 的局部变量较远，按弹种重新取一次表（null ⇒ 原行为）。
+        com.qkdream.firecontrolcompat.AaMissileProfiles.Profile firecontrolcompat$turnProfile =
+                com.qkdream.firecontrolcompat.AaMissileProfiles.of(this.firecontrolcompat$kind);
+        double firecontrolcompat$turnLimit = firecontrolcompat$turnProfile != null
+                ? firecontrolcompat$turnProfile.radPerTick() : HARD_TURN_ANGLE;
+        if (distance <= TERMINAL_STEER_DISTANCE || angle >= firecontrolcompat$turnLimit) {
             // Wide authority. At Mach two the rated overload only swings the
             // round a degree or so per tick, a turn radius of about a kilometre,
             // so neither the endgame correction nor swinging onto the meeting
@@ -1161,6 +1170,11 @@ public class BeamRidingMissileEntity extends AbstractArrow implements ItemSuppli
     /** Speed the missile should have after {@code engine} ticks of its 5 second acceleration phase. */
     private double accelerationTargetSpeed(double engine) {
         double topSpeed = this.guidanceSpeed();
+        com.qkdream.firecontrolcompat.AaMissileProfiles.Profile firecontrolcompat$profile =
+                com.qkdream.firecontrolcompat.AaMissileProfiles.of(this.firecontrolcompat$kind);
+        if (firecontrolcompat$profile != null) {
+            topSpeed = firecontrolcompat$profile.blocksPerTick();   // 直接等于表值（85 / 51 格/tick）
+        }
         if (this.hasLaunchBoost()) {
             // After the boost window the ramp starts from the crawl speed.
             double rampTicks = ACCEL_TICKS - BOOST_TURN_TICKS;

@@ -63,6 +63,7 @@ public final class CbcBigCannonCompat {
                             .setShouldReceiveVelocityUpdates(false)
                             .build("emp_shell"));
 
+
     private CbcBigCannonCompat() {
     }
 
@@ -75,6 +76,7 @@ public final class CbcBigCannonCompat {
 
     private static void registerRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerEntityRenderer(EMP_SHELL_ENTITY.get(), BigCannonProjectileRenderer::new);
+        // 战斗部复用 CBC 的大口径弹渲染器：它读 getRenderedBlockState()，我们返回 CBCMS 的半穿甲弹
     }
 
     /**

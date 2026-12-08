@@ -175,7 +175,7 @@ public final class MissileTrailParticles {
                 "ir-atgm trail: smoke={} flame={} phase={} per-tick={} speed={} mode={} at={}",
                 smoke, flame, phase, MAX_PER_TICK,
                 String.format(java.util.Locale.ROOT, "%.2f", speed),
-                com.qkdream.firecontrolcompat.missile.MathMissileMirror.contains(round) ? "math" : "entity",
+                com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.contains(round) ? "math" : "entity",
                 round.position());
     }
 }

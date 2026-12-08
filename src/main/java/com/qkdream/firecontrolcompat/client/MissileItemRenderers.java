@@ -84,6 +84,20 @@ public final class MissileItemRenderers {
         register(event, BeamMissileRegistry.NEVA_MISSILE.get(),
                 "geo/s125.geo.json", "textures/entity/s125texture.png",
                 0.74F, new Vector3f(0.099F, -0.013F, -0.308F));
+        // 深弹：手持/物品栏改成 **3D geckolib 模型**（与重弹同款的 48N6 geo + 贴图），
+        // 不再只是一张 2D png。`models/item/rocket_depth_charge.json` 仍是 item/generated，
+        // 所以 geckolib 万一没生效时还能退回那张 2D 图。
+        register(event, BeamMissileRegistry.ROCKET_DEPTH_CHARGE.get(),
+                "geo/48n6.geo.json", "textures/entity/48n6texture.png",
+                0.34F, new Vector3f(0.0F, 0.125F, -0.074F));
+        try {
+            FireControlCompat.LOGGER.info(
+                    "depth-charge item renderer: route=baked3d model={} texture={} item={}",
+                    "geo/48n6.geo.json", "textures/entity/48n6texture.png",
+                    BeamMissileRegistry.ROCKET_DEPTH_CHARGE.get());
+        } catch (Throwable ignored) {
+            // 诊断行不值得一次崩溃
+        }
         register(event, NevaLauncher.NEVA_LAUNCHER_ITEM.get(),
                 "geo/s125.geo.json", "textures/entity/s125texture.png",
                 0.74F, new Vector3f(0.099F, -0.013F, -0.308F));

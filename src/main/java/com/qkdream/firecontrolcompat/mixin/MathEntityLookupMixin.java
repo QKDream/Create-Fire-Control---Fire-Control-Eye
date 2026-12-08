@@ -1,6 +1,6 @@
 package com.qkdream.firecontrolcompat.mixin;
 
-import com.qkdream.firecontrolcompat.missile.MathLocks;
+import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import java.util.UUID;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
@@ -34,10 +34,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *
  * <p>The injection runs on every failed lookup, so it is gated twice: the level answer is only
  * overridden when it was {@code null}, and the mathematical table is only consulted at all while
- * something is actually flying mathematically ({@link MathLocks#anyActive()}). With an empty sky -
+ * something is actually flying mathematically ({@code MathematicalMissileManager#activeCount()}). With an empty sky -
  * the normal case for the whole game - this is one static call and one {@code Map#size}.</p>
  *
- * <p>Nothing is invented: {@link MathLocks#resolve} reads the pack's own {@code ACTIVE} table and
+ * <p>Nothing is invented: {@code MathematicalMissileManager#find} reads the pack's own {@code ACTIVE} table and
  * refuses removed or dead rounds, so a round that has just detonated is not resurrected by a lookup
  * made in the same tick.</p>
  */
@@ -55,10 +55,13 @@ public abstract class MathEntityLookupMixin {
             if (cir.getReturnValue() != null || id == null) {
                 return;
             }
-            if (!MathLocks.anyActive()) {
+            if (MathematicalMissileManager.activeCount() <= 0) {
                 return;
             }
-            Entity round = MathLocks.resolve((ServerLevel) (Object) this, id);
+            Entity round = MathematicalMissileManager.find((ServerLevel) (Object) this, id);
+            if (round != null && (round.isRemoved() || !round.isAlive())) {
+                round = null;
+            }
             if (round != null) {
                 cir.setReturnValue(round);
             }

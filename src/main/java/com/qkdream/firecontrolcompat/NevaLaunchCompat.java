@@ -65,6 +65,12 @@ public final class NevaLaunchCompat {
             return false;
         }
         NevaAirDefenseMissileEntity missile = BeamMissileRegistry.NEVA_TANSHE.get().create(level);
+        if (missile != null) {
+            // 弹种写入：让实体按超重型档位（3 马赫 / 70G）限制速度与转向。
+            missile.firecontrolcompat$setKind(AaWeaponSlots.Kind.NEVA);
+            com.qkdream.firecontrolcompat.FireControlCompat.debugLog(
+                    "aa-profile: kind=NEVA speed=51.0 turn=0.03363");
+        }
         if (missile == null) {
             return false;
         }

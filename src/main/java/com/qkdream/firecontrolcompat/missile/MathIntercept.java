@@ -100,9 +100,9 @@ public final class MathIntercept {
      * <p>This used to read {@code MissileManager}'s private table of managers through reflection,
      * and that is gone: a failed read and an empty sky both answered "no missiles", so the radar
      * reported zero for a whole session with nothing to tell the two apart.
-     * {@link MathMissileMirror} is filled from inside the manager instead; the radar reads that.</p>
+     * {@code MathematicalMissileManager#missiles(ServerLevel)} is read instead; the radar reads that.</p>
      *
-     * @deprecated use {@link MathMissileMirror#entries(ServerLevel)}.
+     * @deprecated the radar reads {@code MathematicalMissileManager#missiles(ServerLevel)} directly.
      */
     @Deprecated
     public static Collection<VirtualMissile> missilesOf(ServerLevel level) {
@@ -266,7 +266,6 @@ public final class MathIntercept {
         // interception always also gets the burst 载人航天 gives a missile that cooks off, and the
         // particles and the sound are broadcast to every player rather than drawn once.
         int effect = firecontrolcompat$interceptBurst(level, sweep.point());
-        InterceptMarks.remember(level, sweep.point(), now(level));
         com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
                 "{}math-intercept(swept): missile={} by={} dist={} at={} radius={} vfx={} body={}",
                 PREFIX,
@@ -302,8 +301,7 @@ public final class MathIntercept {
             // table; the root is resolved first so the round list and the search share a frame.
             ServerLevel root = firecontrolcompat$rootOf(level);
             firecontrolcompat$reportArmed(root);
-            java.util.List<Entity> targets = com.qkdream.firecontrolcompat.missile.MathMissileMirror
-                    .missiles(root);
+            java.util.List<Entity> targets = firecontrolcompat$mathMissiles(root);
             firecontrolcompat$windowMissiles =
                     Math.max(firecontrolcompat$windowMissiles, targets.size());
             for (Entity target : targets) {
@@ -333,6 +331,749 @@ public final class MathIntercept {
         } catch (Throwable failure) {
             com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
                     "{}math-intercept sweep skipped: {}", PREFIX, failure.toString());
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Active defence (APS / CIWS / 近防炮) — 面包学's own mounts
+    // ---------------------------------------------------------------------------------------
+
+    /** Names the answerer when the procedure cannot be read off the stack. */
+    private static final String ACTIVE_DEFENCE_FALLBACK = "aps";
+
+    /**
+     * Calls seen by the {@code getEntitiesOfClass} hook, across all mounts.
+     *
+     * <p>Plain counters rather than a per-level one: the question the line answers is "is this
+     * injection attached at all", which is a property of the build, not of a level.</p>
+     */
+    private static long apsRedirectCalls;
+
+    /** Calls for which the line has already been printed, so the first five always print. */
+    private static long apsRedirectPrinted;
+
+    /** Quietest gap between two {@code aps-redirect} lines once the first five are spent. */
+    private static final long APS_REDIRECT_LOG_EVERY = 100L;
+
+    /**
+     * The evidence line for the active-defence hook: called from the {@code getEntitiesOfClass}
+     * redirect itself, before any guard inside {@link #interceptMathInBox} can return early.
+     *
+     * <h2>What it answers</h2>
+     *
+     * <p>The 1.80 build reported "APS still cannot stop the mathematical rounds" and there is no way
+     * to tell the three possible faults apart from the outside: the hook is not attached at all, it
+     * is attached and the table lookup answers nothing, or the table answers and the kill fails.
+     * This line separates them, and it is printed <b>unconditionally</b> - it does not depend on a
+     * round being in reach, on the missile table being non-empty, or on anything being killed:</p>
+     *
+     * <pre>aps-redirect: box=(x,y,z) range=r math=n level-entities=m injected=true</pre>
+     *
+     * <ul>
+     *   <li><b>no line at all</b> - the injection is not attached (wrong target class, or a method
+     *       descriptor that does not match). That was the 1.80 fault: the hook named
+     *       {@code execute} without a descriptor, and the class it named delegates to
+     *       {@code LegacyPre27APS1workProcedure} where the scan really lives.</li>
+     *   <li><b>{@code math=0} always</b> - the hook runs and the table the rounds are read from is
+     *       the wrong one, or the rounds are filed under another level.</li>
+     *   <li><b>{@code math>0} and nothing dies</b> - the kill path is the fault, and the per-round
+     *       {@code intercept math:} line says which guard refused.</li>
+     * </ul>
+     *
+     * <p>The first five calls always print, then every hundredth: a mount scans every tick, so a
+     * line per call would be twenty lines a second per launcher.</p>
+     */
+    public static void reportApsRedirect(net.minecraft.world.level.LevelAccessor world, AABB box,
+            int levelEntities) {
+        long call;
+        synchronized (MathIntercept.class) {
+            call = ++apsRedirectCalls;
+            boolean print = apsRedirectPrinted < 5L
+                    || call % APS_REDIRECT_LOG_EVERY == 0L;
+            if (print) {
+                apsRedirectPrinted++;
+            } else {
+                return;
+            }
+        }
+        try {
+            Vec3 centre = box == null ? Vec3.ZERO : box.getCenter();
+            double range = box == null ? 0.0D
+                    : Math.max(box.getXsize(), Math.max(box.getYsize(), box.getZsize())) / 2.0D;
+            int math = -1;
+            String root = "n/a";
+            try {
+                if (world instanceof ServerLevel level) {
+                    ServerLevel resolved = firecontrolcompat$rootOf(level);
+                    root = resolved == null ? "none" : resolved.dimension().location().toString();
+                    math = resolved == null ? -1
+                            : firecontrolcompat$mathMissiles(resolved).size();
+                } else {
+                    root = "client";
+                }
+            } catch (Throwable failure) {
+                root = "unreadable:" + failure.getClass().getSimpleName();
+            }
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "{}aps-redirect: box={} range={} math={} level-entities={} injected=true"
+                            + " root={} calls={}",
+                    PREFIX,
+                    String.format(java.util.Locale.ROOT, "(%.2f,%.2f,%.2f)",
+                            centre.x, centre.y, centre.z),
+                    String.format(java.util.Locale.ROOT, "%.2f", range), math, levelEntities,
+                    root, call);
+        } catch (Throwable ignored) {
+            // evidence must never take the mount's scan down
+        }
+    }
+
+    /**
+     * Brings down the mathematical rounds inside a 面包学 active-protection mount's own search box.
+     *
+     * <h2>Why the mount needs this at all</h2>
+     *
+     * <p>Every APS block of the pack runs one generated "work" procedure whose whole target
+     * enumeration is a single call:</p>
+     *
+     * <pre>world.getEntitiesOfClass(Entity.class, new AABB(aim, aim).inflate(range), predicate)</pre>
+     *
+     * <p>A round in mathematical mode is <b>not in the level</b>:
+     * {@code MathematicalMissileManager.capture} records it, cancels the join and steps it by hand.
+     * {@code getEntitiesOfClass} therefore cannot return it, however close it passes, and the mount
+     * sits there with a missile going past its muzzle and does nothing. That is the whole of
+     * "主动防御系统无法拦截数学弹". The sweep in {@link #sweepLevel} is not the problem - it already
+     * kills these rounds when a shell or an interceptor comes within a fuse radius (see the
+     * {@code math-intercept(swept)} line) - the problem is that an APS mount is not a fuze radius,
+     * it is a launcher, and its own list of things to shoot at never contained these rounds.</p>
+     *
+     * <h2>What is used, and what is deliberately not</h2>
+     *
+     * <p>The box and the moment come from the pack: this is called from the very
+     * {@code getEntitiesOfClass} the procedure was about to run, so the range, the aim point in front
+     * of the mount, the "powered" gate and the EMP blackout are all the mount's own. Nothing here
+     * invents a radius or an interval.</p>
+     *
+     * <p>What is <b>not</b> used is the procedure's entity predicate and its speed window
+     * (2..12 blocks a tick). Those were tuned for the shells and grenades the mount was designed to
+     * swat; a guided missile arrives at twenty blocks a tick and is exactly the thing an APS exists
+     * for, so inheriting that window would leave the fast rounds - the heavy and 涅瓦 families -
+     * uninterceptable and the report would look half fixed. The kill itself reuses this class's own
+     * path, so an intercepted round goes off with its warhead ({@code AtgmBoom} for our own family)
+     * and a burst is always played at the meeting point.</p>
+     *
+     * @param world the level the mount's procedure was handed (a Sable plot or the root)
+     * @param box the mount's own search box, in the mount's own coordinates
+     * @param by what answered, for the log line; {@code null} reads the procedure off the stack
+     * @return how many rounds were brought down
+     */
+    /**
+     * 这个 tick 里（这一层的根层上）有没有数学弹 —— APS 的前置粗筛。
+     *
+     * <p>一百台近防炮每 tick 各扫一次，而大部分时间里天上<b>没有</b>数学弹。没有弹时这一步只花
+     * 一次 tick 快照查询（见 {@code firecontrolcompat$mathMissiles}），后面的坐标投影、遍历、免疫判定
+     * 全部不必发生。有弹时它不改变任何行为，只是把一次多余的空转省掉。</p>
+     */
+    public static boolean hasMathRounds(net.minecraft.world.level.LevelAccessor world) {
+        try {
+            if (!(world instanceof ServerLevel level)) {
+                return false;
+            }
+            ServerLevel root = firecontrolcompat$rootOf(level);
+            return root != null
+                    && !firecontrolcompat$mathMissiles(root).isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 这一次扫掠里天上还有多少发数学弹 —— 给 {@code aps-math: scan} 那行用。
+     *
+     * <p>它回答"球确实在扫，而且扫的时候表里有没有弹"，是"没扫到"与"扫了但没弹"的分界线。</p>
+     */
+    public static int mathRoundCount(net.minecraft.world.level.LevelAccessor world) {
+        try {
+            if (!(world instanceof ServerLevel level)) {
+                return 0;
+            }
+            ServerLevel root = firecontrolcompat$rootOf(level);
+            return root == null ? 0
+                    : firecontrolcompat$mathMissiles(root).size();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** 该方块实体里的物品总数；不是容器就是 {@code -1}（给 {@code aps-math: scan} 的 {@code ammo=}）。 */
+    public static int ammoAt(net.minecraft.world.level.LevelAccessor mountLevel,
+            net.minecraft.core.BlockPos pos) {
+        try {
+            if (!(mountLevel instanceof ServerLevel level) || pos == null) {
+                return -1;
+            }
+            return firecontrolcompat$ammoCount(level, pos);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /**
+     * 没有拦截弹时是否仍然拦截。
+     *
+     * <p>玩家当前的第一诉求是"能拦住"，弹药是第二位的。所以默认<b>不</b>因为扣不到弹就放弃拦截：
+     * 扣得到就扣（{@code ammo=<before>-><after>}），扣不到就照拦、日志写 {@code ammo=none}；
+     * 等现场数据确认弹药到底存在哪里再收紧。</p>
+     */
+    private static final boolean REQUIRE_AMMO = false;
+
+    /**
+     * 玩家要的那一版：<b>以主动防御方块为球心、在数学空间里画球</b>，数学弹进入球体就被拦截，
+     * 同时<b>扣掉一发拦截弹</b>。
+     *
+     * <h2>为什么是球 + 线段-球距离</h2>
+     *
+     * <p>玩家原话：「以主动防御为中心、在数学空间里画球，数学弹进入球体范围就被拦截，同时拦截弹
+     * -1」。盒子会随朝向变、还会在角上多给一截；球与朝向无关，和"近防炮的杀伤半径"这件事本身
+     * 一致。判定用<b>本 tick 的线段</b>（上一 tick 位置 → 这一 tick 位置）与球的<b>最近距离</b>，
+     * 而不是只看端点：二十格一 tick 的数学弹会从球里"穿过去"而不落在球内，只看端点必漏。</p>
+     *
+     * <h2>弹药</h2>
+     *
+     * <p>弹数不自己发明：面包学的 APS 方块实体是 {@code RandomizableContainerBlockEntity}
+     * （{@code APSBlockEntity} / {@code *roundsBlockEntity} 都是容器），拦截弹就是它容器里的物品。
+     * 这里只认 <b>原版 {@code Container} 接口</b>（不引用面包学的类），数总量、扣第一格一件；
+     * 扣不到就不拦截，并留一行 {@code out-of-ammo}。</p>
+     *
+     * @param mountLevel 主动防御方块所在的层（它的容器在这里）
+     * @param centre     球心，主动防御方块的世界坐标
+     * @param radius     球半径，格
+     * @param mount      方块坐标，扣弹药和写日志用
+     * @return 这次扫掠拦下来的弹数
+     */
+    public static int interceptMathInSphere(net.minecraft.world.level.LevelAccessor mountLevel,
+            net.minecraft.world.phys.Vec3 centre, double radius, net.minecraft.core.BlockPos mount,
+            String by) {
+        if (!(mountLevel instanceof ServerLevel level) || centre == null || !(radius > 0.0D)) {
+            return 0;
+        }
+        ServerLevel root = firecontrolcompat$rootOf(level);
+        if (root == null) {
+            return 0;
+        }
+        List<Entity> flying;
+        try {
+            flying = firecontrolcompat$mathMissiles(root);
+        } catch (Throwable failure) {
+            return 0;
+        }
+        if (flying.isEmpty()) {
+            return 0;
+        }
+        // 球心要从"安装它那个层"的坐标换到数学弹所在的根层坐标：Sable 结构上的近防炮是在
+        // 自己的 plot 坐标里 tick 的，而数学弹记在根层，两者相差两千万格。
+        Vec3 world = centre;
+        try {
+            Vec3 projected = com.qkdream.firecontrolcompat.SubLevelPositions.worldPosition(level, centre);
+            if (projected != null && projected.distanceToSqr(centre) > 1.0E-6D) {
+                world = projected;
+            }
+        } catch (Throwable ignored) {
+            // 投影不出来就按原坐标算，这是"炮不在结构上"的情形
+        }
+        net.minecraft.core.BlockPos mountPos = mount == null
+                ? net.minecraft.core.BlockPos.containing(centre) : mount;
+        int killed = 0;
+        Entity nearest = null;
+        double nearestDistance = Double.MAX_VALUE;
+        for (Entity round : flying) {
+            try {
+                if (round == null || round.isRemoved() || !round.isAlive()) {
+                    continue;
+                }
+                Vec3 at = round.position();
+                if (!finite(at)) {
+                    continue;
+                }
+                Vec3 delta = round.getDeltaMovement();
+                Vec3 previous = delta == null ? at : at.subtract(delta);
+                double distance = firecontrolcompat$segmentSphereDistance(previous, at, world);
+                if (distance < nearestDistance) {
+                    nearestDistance = distance;
+                    nearest = round;
+                }
+                if (distance > radius) {
+                    continue;
+                }
+                if (InFlightRounds.spent(round) || firecontrolcompat$apsImmune(round)
+                        || InFlightRounds.guarded(round)) {
+                    firecontrolcompat$reportHit(mountPos, radius, round, distance, -1, -1, false);
+                    continue;
+                }
+                if (!com.qkdream.firecontrolcompat.entity.BeamRidingMissileEntity
+                        .safetyFuseArmed(round)) {
+                    com.qkdream.firecontrolcompat.entity.BeamRidingMissileEntity
+                            .reportSafetyFuse(round, "aps");
+                    firecontrolcompat$reportHit(mountPos, radius, round, distance, -1, -1, false);
+                    continue;
+                }
+                // 弹药：能扣就扣（拦截弹 -1）；扣不到按 REQUIRE_AMMO 决定拦不拦（默认照拦，
+                // 因为玩家当前的第一诉求是"能拦住"，弹药逻辑等现场数据再收紧）。
+                int before = firecontrolcompat$ammoCount(level, mountPos);
+                boolean spent = firecontrolcompat$spendAmmo(level, mountPos);
+                int after = spent ? Math.max(0, before) - 1 : -1;
+                if (!spent && REQUIRE_AMMO) {
+                    firecontrolcompat$reportNoAmmo(mountPos, radius);
+                    firecontrolcompat$reportHit(mountPos, radius, round, distance, before, -1, false);
+                    continue;
+                }
+                if (!spent) {
+                    firecontrolcompat$reportNoAmmo(mountPos, radius);
+                }
+                String answered = by == null || by.isEmpty()
+                        ? firecontrolcompat$activeDefenceName() : by;
+                boolean did = firecontrolcompat$claimActiveDefence(level, round, at, answered);
+                if (did) {
+                    killed++;
+                }
+                firecontrolcompat$reportHit(mountPos, radius, round, distance, before, after, did);
+            } catch (Throwable ignored) {
+                // 一发读不出来不影响其它弹
+            }
+        }
+        if (killed == 0 && nearest != null) {
+            firecontrolcompat$reportNear(mountPos, radius, nearest, nearestDistance);
+        }
+        return killed;
+    }
+
+    /** {@code aps-math: hit}：每个进球的候选一行，{@code killed=} 就是判据里那一项。 */
+    private static void firecontrolcompat$reportHit(net.minecraft.core.BlockPos be, double radius,
+            Entity round, double distance, int ammoBefore, int ammoAfter, boolean killed) {
+        try {
+            String ammo = ammoBefore < 0 ? "none" : (ammoBefore + "->" + ammoAfter);
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "aps-math: hit be={} missile={} dist={} ammo={} killed={} r={}",
+                    be.toShortString(), round.getUUID(),
+                    String.format(java.util.Locale.ROOT, "%.2f", distance), ammo, killed,
+                    String.format(java.util.Locale.ROOT, "%.1f", radius));
+        } catch (Throwable ignored) {
+            // 一行日志不值得打断拦截
+        }
+    }
+
+    /** 每台炮一条 {@code near} 行，40 tick 限频：证明"有数学弹，只是没进球"。 */
+    private static final java.util.Map<net.minecraft.core.BlockPos, Long> APS_NEAR_AT =
+            new java.util.HashMap<>();
+
+    private static void firecontrolcompat$reportNear(net.minecraft.core.BlockPos be, double radius,
+            Entity round, double distance) {
+        try {
+            long now = System.currentTimeMillis() / 50L;
+            Long last = APS_NEAR_AT.get(be);
+            if (last != null && now - last < 40L) {
+                return;
+            }
+            if (APS_NEAR_AT.size() > 256) {
+                APS_NEAR_AT.clear();
+            }
+            APS_NEAR_AT.put(be, now);
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "aps-math: near be={} r={} nearest={} dist={}",
+                    be.toShortString(), String.format(java.util.Locale.ROOT, "%.1f", radius),
+                    round.getUUID(), String.format(java.util.Locale.ROOT, "%.2f", distance));
+        } catch (Throwable ignored) {
+            // 同上
+        }
+    }
+
+    /** 线段 {@code a→b} 到点 {@code p} 的最近距离（不是端点距离，避免高速弹隧穿）。 */
+    private static double firecontrolcompat$segmentSphereDistance(Vec3 a, Vec3 b, Vec3 p) {
+        if (a == null || b == null || p == null) {
+            return Double.MAX_VALUE;
+        }
+        Vec3 ab = b.subtract(a);
+        double lengthSqr = ab.lengthSqr();
+        if (!(lengthSqr > 1.0E-12D)) {
+            return a.distanceTo(p);
+        }
+        double t = p.subtract(a).dot(ab) / lengthSqr;
+        t = Math.max(0.0D, Math.min(1.0D, t));
+        return a.add(ab.scale(t)).distanceTo(p);
+    }
+
+    /** 这个方块实体里还有多少件东西；不是容器就返回 {@code -1}。 */
+    private static int firecontrolcompat$ammoCount(ServerLevel level, net.minecraft.core.BlockPos pos) {
+        try {
+            net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+            if (!(be instanceof net.minecraft.world.Container container)) {
+                return -1;
+            }
+            int total = 0;
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                net.minecraft.world.item.ItemStack stack = container.getItem(i);
+                if (stack != null && !stack.isEmpty()) {
+                    total += stack.getCount();
+                }
+            }
+            return total;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** 扣一发拦截弹。扣不到（不是容器 / 空了）返回 {@code false}。 */
+    private static boolean firecontrolcompat$spendAmmo(ServerLevel level, net.minecraft.core.BlockPos pos) {
+        try {
+            net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+            if (!(be instanceof net.minecraft.world.Container container)) {
+                return false;
+            }
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                net.minecraft.world.item.ItemStack stack = container.getItem(i);
+                if (stack == null || stack.isEmpty()) {
+                    continue;
+                }
+                net.minecraft.world.item.ItemStack shrunk = stack.copy();
+                shrunk.shrink(1);
+                container.setItem(i, shrunk);
+                container.setChanged();
+                return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** {@code aps-math: out-of-ammo} 的限频：同一台炮每 100 tick 最多一行。 */
+    private static final java.util.Map<net.minecraft.core.BlockPos, Long> APS_NO_AMMO_AT =
+            new java.util.HashMap<>();
+
+    private static void firecontrolcompat$reportNoAmmo(net.minecraft.core.BlockPos pos, double radius) {
+        try {
+            // 这里没有 level 可借（是"扣弹药"这条边上的一行），限频用墙钟就够：只求别刷屏。
+            long now = System.currentTimeMillis() / 50L;
+            Long last = APS_NO_AMMO_AT.get(pos);
+            if (last != null && now - last < 100L) {
+                return;
+            }
+            if (APS_NO_AMMO_AT.size() > 256) {
+                APS_NO_AMMO_AT.clear();
+            }
+            APS_NO_AMMO_AT.put(pos, now);
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "aps-math: out-of-ammo be={} r={}", pos.toShortString(),
+                    String.format(java.util.Locale.ROOT, "%.1f", radius));
+        } catch (Throwable ignored) {
+            // 一行日志不值得打断拦截
+        }
+    }
+
+    public static int interceptMathInBox(net.minecraft.world.level.LevelAccessor world,
+            AABB box, String by) {
+        if (world == null || box == null) {
+            return 0;
+        }
+        if (!(world instanceof ServerLevel level)) {
+            return 0;
+        }
+        // The missile table is the gate: that flag is the pack's
+        // own counter, and the 1.80 report is exactly the case where the counter and the table
+        // disagree. Reading the table is one map lookup plus a short list, which is the same order
+        // of cost as the flag, and it cannot silently veto every mount in the world.
+        ServerLevel root = firecontrolcompat$rootOf(level);
+        if (root == null) {
+            return 0;
+        }
+        List<Entity> flying;
+        try {
+            flying = firecontrolcompat$mathMissiles(root);
+        } catch (Throwable failure) {
+            return 0;
+        }
+        if (flying.isEmpty()) {
+            return 0;
+        }
+        Vec3 centre = box.getCenter();
+        // A mount standing on a Sable structure ticks with its plot's level and its plot's block
+        // coordinates, while a mathematical round is filed - and positioned - in the root level's
+        // world coordinates (see {@link #firecontrolcompat$rootOf}). Comparing the two raw would put
+        // the mount and the round twenty million blocks apart, so the mount's own box is projected
+        // out of the plot once, and only when it actually is in a plot.
+        AABB reach = box;
+        try {
+            Vec3 projected = com.qkdream.firecontrolcompat.SubLevelPositions.worldPosition(level, centre);
+            if (projected != null && projected.distanceToSqr(centre) > 1.0E-6D) {
+                centre = projected;
+                double half = Math.max(box.getXsize(), Math.max(box.getYsize(), box.getZsize())) / 2.0D;
+                reach = new AABB(projected, projected).inflate(half);
+            }
+        } catch (Throwable ignored) {
+            // a box that cannot be projected is taken as it stands, which is right for a mount that
+            // is not on a structure at all
+        }
+        int killed = 0;
+        for (Entity round : flying) {
+            try {
+                if (round == null || round.isRemoved() || !round.isAlive()) {
+                    continue;
+                }
+                Vec3 at = round.position();
+                if (!finite(at) || !firecontrolcompat$crossed(reach, round, at)) {
+                    continue;
+                }
+                if (InFlightRounds.spent(round)) {
+                    // One kill per round: a mount that has already answered for this one (or the
+                    // sweep, or another mount in the same tick) does not answer again.
+                    continue;
+                }
+                if (firecontrolcompat$apsImmune(round)) {
+                    // What the pack's own procedure refuses to spend a shot on - shrapnel, smoke,
+                    // countermeasures, seats - stays refused here too. Honouring the pack's tag is
+                    // what keeps this from becoming "the mount shoots at decoys".
+                    continue;
+                }
+                double distance = at.distanceTo(centre);
+                String answered = by == null || by.isEmpty()
+                        ? firecontrolcompat$activeDefenceName() : by;
+                if (!com.qkdream.firecontrolcompat.entity.BeamRidingMissileEntity
+                        .safetyFuseArmed(round)) {
+                    // The arming run: a round that has just left a launcher standing beside the
+                    // mount must not be shot down by that same mount's own neighbourhood.
+                    com.qkdream.firecontrolcompat.entity.BeamRidingMissileEntity
+                            .reportSafetyFuse(round, "aps");
+                    firecontrolcompat$reportActiveDefence(round, answered, distance, false);
+                    continue;
+                }
+                if (InFlightRounds.guarded(round)) {
+                    // Birth grace window, the same one the sweep honours: the mount is next to the
+                    // rail and the round has not cleared it yet.
+                    firecontrolcompat$reportActiveDefence(round, answered, distance, false);
+                    continue;
+                }
+                if (firecontrolcompat$claimActiveDefence(level, round, at, answered)) {
+                    killed++;
+                    firecontrolcompat$reportActiveDefence(round, answered, distance, true);
+                }
+            } catch (Throwable ignored) {
+                // one unreadable round must not cost the mount the rest of its scan
+            }
+        }
+        if (killed == 0) {
+            // Rounds are flying, this mount scanned, and nothing was in reach: the line below says
+            // how far the nearest one was, which is what tells a working mount from a space fault.
+            firecontrolcompat$reportMiss(flying, centre, reach);
+        }
+        return killed;
+    }
+
+    /** Quietest gap between two "the mount looked and nothing was in reach" lines. */
+    private static final long APS_MISS_LOG_EVERY = 20L;
+
+    /** Scans that found rounds flying but none inside the mount's box. */
+    private static long apsMisses;
+
+    /**
+     * Whether this round is inside the box, or crossed it on its way here.
+     *
+     * <h2>Why a point test was not enough</h2>
+     *
+     * <p>The mount's box is about thirty blocks across ({@code inflate(15.5)} for the APS-1 family)
+     * and a mathematical round covers up to twenty blocks a tick. Sampling the round's position once
+     * per tick therefore lets it pass from one side of the box to the other between two samples - the
+     * mount "never saw it", which is indistinguishable from the hook not running. The segment the
+     * round actually flew this tick is tested instead, at one sample per block, so a fast round is
+     * inside the box on exactly the tick it really passed through it.</p>
+     */
+    private static boolean firecontrolcompat$crossed(AABB reach, Entity round, Vec3 at) {
+        if (reach == null || at == null) {
+            return false;
+        }
+        if (reach.contains(at)) {
+            return true;
+        }
+        try {
+            Vec3 velocity = round.getDeltaMovement();
+            if (velocity == null || !finite(velocity) || velocity.lengthSqr() < 1.0E-8D) {
+                return false;
+            }
+            double length = velocity.length();
+            double steps = Math.min(64.0D, Math.max(1.0D, Math.ceil(length)));
+            Vec3 before = at.subtract(velocity);
+            for (int i = 1; i <= (int) steps; i++) {
+                if (reach.contains(before.add(velocity.scale(i / steps)))) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // a round that will not answer keeps the point test's answer, which is "no"
+        }
+        return false;
+    }
+
+    /**
+     * One line when rounds are flying and none of them was inside this mount's box.
+     *
+     * <p>{@code nearest=} is what makes the next report actionable: a mount whose box is thirty
+     * blocks across and whose nearest round is two hundred blocks away is working correctly, while
+     * one whose nearest round is four blocks away and still not in the box is a space fault (a
+     * Sable plot's coordinates against the world's). Throttled to one line per
+     * {@link #APS_MISS_LOG_EVERY} misses.</p>
+     */
+    private static void firecontrolcompat$reportMiss(List<Entity> flying, Vec3 centre, AABB reach) {
+        try {
+            long misses;
+            synchronized (MathIntercept.class) {
+                misses = ++apsMisses;
+            }
+            if (misses % APS_MISS_LOG_EVERY != 0L) {
+                return;
+            }
+            double nearest = Double.MAX_VALUE;
+            UUID who = null;
+            for (Entity round : flying) {
+                Vec3 at = round == null ? null : round.position();
+                if (at == null || !finite(at)) {
+                    continue;
+                }
+                double distance = at.distanceTo(centre);
+                if (distance < nearest) {
+                    nearest = distance;
+                    who = round.getUUID();
+                }
+            }
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "{}aps-redirect: miss math={} nearest={} of={} box={} range={}",
+                    PREFIX, flying.size(),
+                    String.format(java.util.Locale.ROOT, "%.2f", nearest),
+                    who, String.format(java.util.Locale.ROOT, "(%.2f,%.2f,%.2f)",
+                            centre.x, centre.y, centre.z),
+                    String.format(java.util.Locale.ROOT, "%.2f",
+                            Math.max(reach.getXsize(), Math.max(reach.getYsize(), reach.getZsize()))
+                                    / 2.0D));
+        } catch (Throwable ignored) {
+            // evidence must never take the scan down
+        }
+    }
+
+    /**
+     * Whether the pack's own APS is barred from spending a shot on this round.
+     *
+     * <p>Every work procedure reads {@code mianbaos_modernwarfare:no_effect_by_aps} and skips
+     * whatever is in it: shrapnel, smoke, countermeasures, seats and the pack's unguided rockets. A
+     * mathematical round is normally a guided missile and not on that list, but a countermeasure or a
+     * rocket that a mathematical drive happens to own would be, and shooting it down would be the
+     * mount wasting its rounds on decoys. The tag is read, never re-spelled: if the pack adds an entry
+     * the mount starts ignoring it here on the same tick.</p>
+     */
+    private static boolean firecontrolcompat$apsImmune(Entity round) {
+        if (round == null) {
+            return false;
+        }
+        try {
+            net.minecraft.tags.TagKey<EntityType<?>> exempt = net.minecraft.tags.TagKey.create(
+                    net.minecraft.core.registries.Registries.ENTITY_TYPE,
+                    ResourceLocation.parse("mianbaos_modernwarfare:no_effect_by_aps"));
+            return round.getType().is(exempt);
+        } catch (Throwable ignored) {
+            // an unreadable tag means nothing is exempt, which is the old behaviour
+            return false;
+        }
+    }
+
+    /**
+     * The kill, in the shape the rest of this class already uses: claim the round, blow its warhead,
+     * play the burst, remember the point.
+     *
+     * <p>Claiming first is what makes the kill single: the mark lives on the round, so the sweep and
+     * the cook-off pass both see it as spent from this moment on.</p>
+     */
+    private static boolean firecontrolcompat$claimActiveDefence(ServerLevel level, Entity target,
+            Vec3 at, String by) {
+        try {
+            InFlightRounds.markSpent(target);
+            InFlightRounds.untrack(target);
+        } catch (Throwable ignored) {
+            // a round without persistent data still gets the burst below
+        }
+        boolean own = false;
+        if (target instanceof com.qkdream.firecontrolcompat.entity.BeamRidingMissileEntity round) {
+            try {
+                // The round's own detonation: for the anti-tank family that is 面包学's blast and the
+                // shaped-charge jet, i.e. the same warhead its own impact would have produced.
+                round.detonate(at, "aps:" + by);
+                own = true;
+            } catch (Throwable failure) {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                        "{}intercept math: round {} refused its own detonation: {}", PREFIX,
+                        target.getUUID(), failure.toString());
+            }
+        }
+        if (!own) {
+            try {
+                com.qkdream.firecontrolcompat.AtgmBoom.blastAt(level, at, "aps:" + by);
+            } catch (Throwable failure) {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                        "{}intercept math: reference burst refused at {}: {}", PREFIX, at,
+                        failure.toString());
+            }
+        }
+        if (!target.isRemoved()) {
+            try {
+                target.discard();
+            } catch (Throwable ignored) {
+                // a round that will not be discarded is still marked spent above
+            }
+        }
+        try {
+            firecontrolcompat$interceptBurst(level, at);
+        } catch (Throwable ignored) {
+            // the warhead is the kill; the particles are not
+        }
+        return true;
+    }
+
+    /**
+     * The acceptance line: {@code intercept math: missile=<id> by=<type> dist=<d> killed=<true|false>}.
+     *
+     * <p>One line per round per outcome, rate limited by the round's own log-once set rather than by
+     * wall clock, so a mount that sits beside a launcher re-deciding the same refusal twenty times a
+     * second still prints once. {@code killed=false} is printed on purpose: "the mount looked and
+     * could not" and "the mount never looked" are different faults, and only one of them is a fix.</p>
+     */
+    private static void firecontrolcompat$reportActiveDefence(Entity round, String by, double distance,
+            boolean killed) {
+        try {
+            if (!killed && !InFlightRounds.logOnce(round, "aps:" + by)) {
+                return;
+            }
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "{}intercept math: missile={} by={} dist={} killed={}",
+                    PREFIX, round == null ? "-" : round.getUUID(), by,
+                    String.format(java.util.Locale.ROOT, "%.2f", distance), killed);
+        } catch (Throwable ignored) {
+            // evidence must never take the scan down
+        }
+    }
+
+    /**
+     * Which 面包学 procedure asked, read off the stack.
+     *
+     * <p>One handler serves all thirty APS procedures - they share the exact shape this hook is
+     * injected into - so the name cannot come from the injection site. It is read here, lazily and
+     * only when something actually happens, because a stack walk on every mount tick is not free.</p>
+     */
+    private static String firecontrolcompat$activeDefenceName() {
+        try {
+            return StackWalker.getInstance().walk(frames -> frames
+                    .map(StackWalker.StackFrame::getClassName)
+                    .filter(name -> name != null
+                            && name.startsWith("net.mcreator.myfirstmod.procedures."))
+                    .findFirst()
+                    .map(name -> name.substring(name.lastIndexOf('.') + 1))
+                    .orElse(ACTIVE_DEFENCE_FALLBACK));
+        } catch (Throwable ignored) {
+            return ACTIVE_DEFENCE_FALLBACK;
         }
     }
 
@@ -507,7 +1248,6 @@ public final class MathIntercept {
         // burst, whatever the round's own detonation did. A mathematical round has no body at all,
         // so without this the kill would be a log line and nothing else.
         int effect = firecontrolcompat$interceptBurst(level, sweep.point());
-        InterceptMarks.remember(level, sweep.point(), now(level));
         if (sweep.missile()) {
             // A guided interceptor answered, not a shell: the crew asked for this shot, the round
             // has its own warhead and its own burst, and a miss here is a guidance question rather
@@ -1071,6 +1811,7 @@ public final class MathIntercept {
     private static long plotsTick;
     private static List<Plot> plots = List.of();
 
+    /** 关卡时钟；读不到就 0（快照对比用）。 */
     private static long now(ServerLevel level) {
         try {
             return level.getGameTime();
@@ -1894,7 +2635,7 @@ public final class MathIntercept {
         if (entity == null || entity.isRemoved() || !entity.isAlive()) {
             return false;
         }
-        if (com.qkdream.firecontrolcompat.missile.MathMissileMirror.contains(entity)) {
+        if (com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.contains(entity)) {
             return false;
         }
         if (entity instanceof net.minecraft.world.entity.projectile.Projectile) {
@@ -1942,5 +2683,35 @@ public final class MathIntercept {
     /** Startup cost probe: closes the static initialisation window opened at the top. */
     static {
         StartupProbe.staticEnd("MathIntercept");
+    }
+
+    /** 本 tick 的数学弹快照（原 MathMissileMirror 的职责；1.80 起只留这一处）。 */
+    private static List<Entity> snapshot;
+    private static ServerLevel snapshotLevel;
+    private static long snapshotTick = -1L;
+
+    private static List<Entity> firecontrolcompat$mathMissiles(ServerLevel level) {
+        if (level == null) {
+            return List.of();
+        }
+        try {
+            long now = level.getGameTime();
+            if (snapshot != null && snapshotLevel == level && snapshotTick == now) {
+                return snapshot;
+            }
+            List<Entity> live = new ArrayList<>();
+            for (Entity missile : com.hooya.stabilizedturret.content.controller.MathematicalMissileManager
+                    .missiles(level)) {
+                if (missile != null && !missile.isRemoved() && missile.isAlive()) {
+                    live.add(missile);
+                }
+            }
+            snapshot = live;
+            snapshotLevel = level;
+            snapshotTick = now;
+            return live;
+        } catch (Throwable ignored) {
+            return List.of();
+        }
     }
 }

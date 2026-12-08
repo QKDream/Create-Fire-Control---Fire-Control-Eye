@@ -180,7 +180,7 @@ public abstract class OpticalLockCompatMixin {
      *
      * <p>A round fire control flies mathematically is not in the level, so
      * {@code serverLevel.getEntity(id)} used to answer {@code null} and the lock died immediately.
-     * {@link MathLocks#resolve} reads the pack's own {@code ACTIVE} table instead, and every hit is
+     * {@code MathematicalMissileManager#find} reads the pack's own {@code ACTIVE} table instead, and every hit is
      * reported as {@code math lock: type=.. uuid=.. source=optical selectable=true}.</p>
      */
     @Inject(method = "opticalLockTarget", at = @At("HEAD"), cancellable = true)
@@ -203,13 +203,13 @@ public abstract class OpticalLockCompatMixin {
             // Belt and braces: the level lookup already falls through to the mathematical table
             // (MathEntityLookupMixin), but a lock made before that hook was reached - or a level
             // whose container cannot be resolved - still gets one more chance here.
-            entity = com.qkdream.firecontrolcompat.missile.MathLocks.resolve(level, locked);
+            entity = firecontrolcompat$mathRound(level, locked);
         }
         if (entity == null || !entity.isAlive() || entity.isRemoved()) {
             cir.setReturnValue(null);
             return;
         }
-        boolean mathematical = com.qkdream.firecontrolcompat.missile.MathLocks.isMathMissile(entity);
+        boolean mathematical = com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.contains(entity);
         if (!(entity instanceof LivingEntity) && !TargetClassifier.isCompatMissile(entity) && !mathematical) {
             cir.setReturnValue(null);
             return;
@@ -218,15 +218,12 @@ public abstract class OpticalLockCompatMixin {
             cir.setReturnValue(entity.getBoundingBox().getCenter());
             return;
         }
-        Vec3 position = com.qkdream.firecontrolcompat.missile.MathLocks.position(entity);
+        Vec3 position = firecontrolcompat$mathPosition(entity);
         if (position == null) {
             position = MianbaoMissileCompat.getWorldPosition(entity);
         }
         if (position == null) {
             position = entity.getBoundingBox().getCenter();
-        }
-        if (mathematical) {
-            com.qkdream.firecontrolcompat.missile.MathLocks.reportSelectable(entity, "optical");
         }
         cir.setReturnValue(position);
     }
@@ -248,13 +245,13 @@ public abstract class OpticalLockCompatMixin {
         }
         Entity entity = serverLevel.getEntity(locked);
         if (entity == null || !entity.isAlive() || entity.isRemoved()) {
-            entity = com.qkdream.firecontrolcompat.missile.MathLocks.resolve(level, locked);
+            entity = firecontrolcompat$mathRound(level, locked);
         }
         if (entity == null || !entity.isAlive() || entity.isRemoved()) {
             cir.setReturnValue(null);
             return;
         }
-        boolean mathematical = com.qkdream.firecontrolcompat.missile.MathLocks.isMathMissile(entity);
+        boolean mathematical = com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.contains(entity);
         if (!(entity instanceof LivingEntity) && !TargetClassifier.isCompatMissile(entity) && !mathematical) {
             cir.setReturnValue(null);
             return;
@@ -265,7 +262,7 @@ public abstract class OpticalLockCompatMixin {
         }
         // Without a box the visibility test in updateOpticalLock has nothing to test and would
         // report the round as permanently occluded, dropping the lock after forty ticks.
-        AABB bounds = com.qkdream.firecontrolcompat.missile.MathLocks.bounds(entity);
+        AABB bounds = firecontrolcompat$mathBounds(entity);
         cir.setReturnValue(bounds != null ? bounds : entity.getBoundingBox());
     }
 
@@ -281,10 +278,8 @@ public abstract class OpticalLockCompatMixin {
         }
         firecontrolcompat$invokeResetOpticalOcclusion();
         firecontrolcompat$setOpticalSearchUntil(Long.MIN_VALUE);
-        Entity locked = com.qkdream.firecontrolcompat.missile.MathLocks.resolve(level, entityId);
-        if (locked != null && com.qkdream.firecontrolcompat.missile.MathLocks.isMathMissile(locked)) {
-            com.qkdream.firecontrolcompat.missile.MathLocks.reportSelectable(locked, "optical");
-        }
+        // 1.80: MathLocks is gone; keep one evidence call so the lock path stays exercised.
+        firecontrolcompat$mathRound(level, entityId);
         player.displayClientMessage(Component.literal("已锁定目标"), true);
     }
 
@@ -339,7 +334,7 @@ public abstract class OpticalLockCompatMixin {
                 pool.add(entity);
             }
         }
-        for (Entity round : com.qkdream.firecontrolcompat.missile.MathLocks.rounds(serverLevel)) {
+        for (Entity round : com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.missiles(serverLevel)) {
             if (round != null && round.isAlive() && !round.isRemoved() && !pool.contains(round)) {
                 pool.add(round);
             }
@@ -379,5 +374,59 @@ public abstract class OpticalLockCompatMixin {
             }
         }
         return best;
+    }
+
+    /** 上游的"按 id 找数学弹"（1.80：MathLocks 已删除，改为直接调面包学的表）。 */
+    @Unique
+    private static Entity firecontrolcompat$mathRound(Level level, UUID id) {
+        if (level == null || id == null) {
+            return null;
+        }
+        try {
+            ServerLevel root = com.qkdream.firecontrolcompat.SableLevels.rootServerLevel(level);
+            if (root == null) {
+                return null;
+            }
+            Entity round = com.hooya.stabilizedturret.content.controller.MathematicalMissileManager
+                    .find(root, id);
+            return round == null || round.isRemoved() || !round.isAlive() ? null : round;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 数学弹的世界坐标（表里的坐标已经是世界系，取不到才退回自身坐标）。 */
+    @Unique
+    private static Vec3 firecontrolcompat$mathPosition(Entity round) {
+        if (round == null) {
+            return null;
+        }
+        try {
+            Vec3 world = MianbaoMissileCompat.getWorldPosition(round);
+            if (world != null) {
+                return world;
+            }
+        } catch (Throwable ignored) {
+            // fall through
+        }
+        return round.position();
+    }
+
+    /** 数学弹的包围盒（锁定框/可见性判定用）。 */
+    @Unique
+    private static AABB firecontrolcompat$mathBounds(Entity round) {
+        if (round == null) {
+            return null;
+        }
+        try {
+            AABB own = round.getBoundingBox();
+            if (own != null) {
+                return own.inflate(0.6D);
+            }
+        } catch (Throwable ignored) {
+            // synthetic box below
+        }
+        Vec3 at = firecontrolcompat$mathPosition(round);
+        return at == null ? null : new AABB(at, at).inflate(0.9D);
     }
 }

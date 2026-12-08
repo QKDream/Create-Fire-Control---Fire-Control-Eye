@@ -44,6 +44,14 @@ public abstract class StabilizerBindingCandidatesMixin {
                 return;
             }
             List<BindingSessionPayload.Candidate> extra = SonarCandidates.add(level, sourcePos, found);
+            // 本轮（报告 ⑤）：数据链节点也要出现在框里，否则玩家点不到它、绑定永远是 off。
+            try {
+                extra = new ArrayList<>(extra);
+                extra.addAll(com.qkdream.firecontrolcompat.datalink.DatalinkCandidates.add(
+                        level, sourcePos, found));
+            } catch (Throwable ignored) {
+                // 数据链那一半失败不该把声呐的候选一起丢掉
+            }
             if (extra.isEmpty()) {
                 return;
             }

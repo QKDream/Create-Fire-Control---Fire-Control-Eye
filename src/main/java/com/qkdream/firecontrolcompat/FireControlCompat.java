@@ -104,9 +104,21 @@ public final class FireControlCompat {
 
     public static final Logger LOGGER = LoggerFactory.getLogger("firecontrolcompat");
 
+    /** 调试日志总开关：{@code -Dfirecontrolcompat.debugLogs=true} 打开。 */
+    public static final boolean DEBUG_LOGS = Boolean.getBoolean("firecontrolcompat.debugLogs");
+
+    /** 调试日志出口：开关关掉时静默（结果性日志不要走这里）。 */
+    public static void debugLog(String format, Object... args) {
+        if (DEBUG_LOGS) {
+            LOGGER.info(format, args);
+        }
+    }
+
+
 
 
     public FireControlCompat(IEventBus modEventBus, ModContainer container) {
+
         // Startup probe: the whole constructor is timed, and the missile registry call inside it
         // is timed again on its own so the two numbers can be read apart.
         long probeConstructor = StartupProbe.tick();
@@ -157,6 +169,38 @@ public final class FireControlCompat {
         SonicPulse.register(modEventBus);
 
         SonarBlocks.register(modEventBus);
+
+        // 数据链：吊舱 + 天线（方块 / BE / 物品，进本模组自己的创造栏）。
+        com.qkdream.firecontrolcompat.datalink.DatalinkBlocks.register(modEventBus);
+
+        // 数据链状态与共享接触（S2C：HUD 的 DATALINK 行与共享接触虚线框）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.DatalinkSyncPayload::register);
+
+        // 数据链频段界面（C2S：界面里选 1..8）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.DatalinkFreqPayload::register);
+
+        // 数据链频段界面（S2C：请客户端打开界面）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.DatalinkOpenPayload::register);
+
+        // ESM 状态（S2C：HUD 那一行）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmStatusPayload::register);
+
+        // 动作维度的绑定写入（设置页「电子战」区与 /firecontrolcompat bind 共用）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmBindPayload::register);
+
+        // 动作维度的绑定回显（设置页「电子战」区照它画）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmBindSyncPayload::register);
+
+        // 电子干扰吊舱那一行（C2S 循环/清空 + S2C 回显）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotPayload::register);
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotRequestPayload::register);
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodBindListPayload::register);
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodBindActionPayload::register);
+
+        // 右上角「数据链节点」候选列表（S2C，只含我们的节点；面板开着也画）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.DatalinkCandidatePayload::register);
+
+
 
         AcousticTorpedoes.register(modEventBus);
         WireGuidedTorpedoes.register(modEventBus);
@@ -224,6 +268,15 @@ public final class FireControlCompat {
 
         modEventBus.addListener(YuushyaCannonTypePayload::register);
 
+        // 雷达开关：绑定（C2S，设置页里按计算机绑四条输入通道）与回显（S2C，给设置页和 HUD）。
+        // 注册写在这里而不是各自主类上的 @EventBusSubscriber，跟上面三十来个包的写法保持一致，
+        // 一个包里只有一条注册路径，不会重复注册同一个 TYPE。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.RadarPowerBindPayload::register);
+
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.RadarPowerBindSyncPayload::register);
+
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.RadarPowerSyncPayload::register);
+
         StartupProbe.stage("constructor", probeConstructor);
 
     }
@@ -259,6 +312,11 @@ public final class FireControlCompat {
         // Startup probe: load (never initialise) the utility classes whose static initialisers
         // are timed, so the JVM side of class info is on the same log as the rest.
         StartupProbe.classInfo();
+
+        // Which terrain engine the radar screen would use, decided once here. The switch is off by
+        // default and a screen that is off never reaches an engine, so without this line a report
+        // cannot tell "upstream is absent, the ray fallback is in use" from "nothing ran at all".
+        OcclusionSwitch.reportEngine();
 
         if (isModLoaded("taov_core")) {
 
@@ -331,6 +389,23 @@ public final class FireControlCompat {
             BeamMissileRegistry.logTracking();
         } catch (Throwable ignored) {
             // a diagnostic line is never worth a failed start-up
+        }
+        // 火箭炮绑定这一族功能的总开关状态：一行、两端各一次，日志里直接可确认。
+        try {
+            RocketMounts.logFeature();
+        } catch (Throwable ignored) {
+            // 同上
+        }
+        // silo 可发射弹药的注册表：重弹是第一条注册项。后续新增弹种以后在这里再加一行
+        // （或在自己初始化里调同一个 SiloVehicles.register(...)）。
+        // 必须在这里注册而不是静态块：DeferredHolder#get() 要等注册表冻结之后才合法。
+        try {
+            SiloVehicles.register(new HeavyMissileVehicle(
+                    BeamMissileRegistry.HEAVY_AIR_DEFENSE_MISSILE.get()));
+            // 后续新增弹种：第二条注册项（顺序 = 注册顺序；两个 present() 读不同的键，互不遮蔽）。
+            SiloVehicles.logRegistered();
+        } catch (Throwable failure) {
+            LOGGER.info("silo vehicles: registration failed {}", String.valueOf(failure));
         }
 
         // On a client the probe's end is client set-up (that is where the renderer and item icon

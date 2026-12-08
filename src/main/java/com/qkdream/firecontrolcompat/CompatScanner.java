@@ -1,1760 +1,1645 @@
 package com.qkdream.firecontrolcompat;
 
-import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
+// 1.80 恢复说明：本文件 2026-12-06 一次错误的文本编辑截断了尾部，事后由构建产物
+// （兼容包内的 CompatScanner.class 及其 6 个内部类）用 Vineflower 反编译恢复，行为与
+// 截断前最后成功构建一致，但<b>原有中文注释与 Javadoc 全部丢失</b>（局部变量名也变成 var0/var1…）。
+// 后续改动请就地补注释；不要把这里的缺失当成"从来就没人写过"。
+
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoCruiseMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity.RadarContact;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
+import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity.Contact;
+import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity.TargetKey;
+import com.qkdream.firecontrolcompat.RadarTerrain.Spot;
+import com.qkdream.firecontrolcompat.RadarTerrain.Verdict;
+import com.qkdream.firecontrolcompat.SubLevelPositions.BlockSpace;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
-import net.minecraft.server.level.ServerLevel;
+import java.util.function.Function;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.BlockPos.MutableBlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.HitResult.Type;
 
-/**
- * Adds hostile ordnance entities (vestalihy / CBCMS / mianbaos) and Shaolib
- * Tau/Hellfire instances to the existing fire-control contact pipelines.
- */
 public final class CompatScanner {
+   private static final ResourceLocation CRUISE_MISSILE = ResourceLocation.fromNamespaceAndPath("mianbaos_modernwarfare", "cruisemissiletanshe");
+   private static final ResourceLocation CRUISE_LOW_MISSILE = ResourceLocation.fromNamespaceAndPath("mianbaos_modernwarfare", "cruisemissilelowtanshe");
+   private static final double CRUISE_STEALTH_RANGE = 1000.0;
+   private static final int SCAN_REFRESH_TICKS = 4;
+   private static final Map<StabilizerControllerBlockEntity, CompatScanner.CachedScan> SCAN_CACHE = Collections.synchronizedMap(new WeakHashMap<>());
+   private static final int MATH_CONTACT_LOG_TICKS = 40;
+   private static long mathContactLogAt;
+   private static final int RADAR_APPEND_LOG_TICKS = 40;
+   private static long radarAppendLogAt;
+   private static final int PROBE_CONTACTS = 2;
+   private static final int MARCH_SAMPLE_BUDGET = 2400;
+   private static final double MARCH_STEP = 1.5;
+   private static final double DOWNSAMPLE_MIN_SPAN = 256.0;
+   private static final double COARSE_STEP = 8.0;
+   private static final double REFINE_STEP = 1.0;
+   private static final double END_FINE_BLOCKS = 4.0;
+   private static final int MAX_SAMPLES_PER_RAY = 384;
+   private static final long SWEEP_BUDGET_NANOS = 4000000L;
+   private static final double FAST_TARGET_SPEED = 8.0;
+   private static long sweepDeadline;
+   private static final Map<Object, String> SWEEP_MEMO = new HashMap<>();
+   private static final int SWEEP_MEMO_MAX = 512;
+   private static final double SIGHT_EARLY_LIMIT = 512.0;
+   private static Level rootMemoIn;
+   private static BlockSpace rootMemoOut;
+   private static long rootMemoAt;
+   private static final int ROOT_MEMO_TICKS = 20;
+   private static Level dimensionMemoIn;
+   private static String dimensionMemoOut;
+   private static long dimensionMemoAt;
+   private static final int DIMENSION_MEMO_TICKS = 40;
+   private static volatile int spaceMode;
+   private static volatile BlockSpace spacePlot;
+   private static long spaceProbeAt;
+   private static final int SPACE_PROBE_TICKS = 200;
+   private static final int SPACE_ROOT = 1;
+   private static final int SPACE_PLOT = 2;
+   private static final double NEAR_SKIP = 2.5;
+   private static long upstreamLogAt;
+   private static long skipOffLogAtController;
+   private static long skipOffLogAtDisplay;
+   private static final int OCCLUSION_LOG_TICKS = 40;
+   private static long occlusionLogAt;
+   private static long enterLogAt;
+   private static volatile boolean terrainBlind;
 
-    /** Startup cost probe: opens the static initialisation window (see the closing block). */
-    static {
-        StartupProbe.staticBegin("CompatScanner");
-    }
+   private CompatScanner() {
+   }
 
-    private CompatScanner() {
-    }
+   private static boolean isStealthCruiseMissile(Entity var0) {
+      if (var0 == null) {
+         return false;
+      } else {
+         ResourceLocation var1 = BuiltInRegistries.ENTITY_TYPE.getKey(var0.getType());
+         return CRUISE_MISSILE.equals(var1) || CRUISE_LOW_MISSILE.equals(var1);
+      }
+   }
 
-    /** 面包学's standard cruise missile. */
-    private static final ResourceLocation CRUISE_MISSILE =
-            ResourceLocation.fromNamespaceAndPath("mianbaos_modernwarfare", "cruisemissiletanshe");
-    /** 面包学's low-altitude cruise missile of the same family. */
-    private static final ResourceLocation CRUISE_LOW_MISSILE =
-            ResourceLocation.fromNamespaceAndPath("mianbaos_modernwarfare", "cruisemissilelowtanshe");
-    /**
-     * Radar stealth of the two cruise missiles: a radar does not paint them
-     * until they come inside this range, in blocks.
-     */
-    private static final double CRUISE_STEALTH_RANGE = 1000.0;
+   private static boolean outsideCruiseStealth(Vec3 var0, Vec3 var1, Entity var2) {
+      return isStealthCruiseMissile(var2) && var0.distanceTo(var1) > 1000.0;
+   }
 
-    /** True for either of the radar-stealth cruise missiles. */
-    private static boolean isStealthCruiseMissile(Entity entity) {
-        if (entity == null) {
+   public static void stripStealthCruiseContactsRadar(Level var0, List<RadarContact> var1, Vec3 var2) {
+      if (var0 != null && var2 != null && var1 != null && !var1.isEmpty()) {
+         var1.removeIf(var2x -> {
+            Entity var3 = var2x == null ? null : firecontrolcompat$entityById(var0, var2x.subLevelId());
+            return outsideCruiseStealth(var3, var2);
+         });
+      }
+   }
+
+   public static void stripStealthCruiseContactsDisplay(Level var0, List<Contact> var1, Vec3 var2) {
+      if (var0 != null && var2 != null && var1 != null && !var1.isEmpty()) {
+         var1.removeIf(var2x -> {
+            Entity var3 = var2x != null && var2x.key() != null ? firecontrolcompat$entityById(var0, var2x.key().id()) : null;
+            return outsideCruiseStealth(var3, var2);
+         });
+      }
+   }
+
+   private static Entity firecontrolcompat$entityById(Level var0, UUID var1) {
+      if (var0 == null || var1 == null) {
+         return null;
+      } else {
+         return var0 instanceof ServerLevel var2 ? var2.getEntity(var1) : null;
+      }
+   }
+
+   private static boolean outsideCruiseStealth(Entity var0, Vec3 var1) {
+      if (var0 != null && isStealthCruiseMissile(var0)) {
+         Vec3 var2 = MianbaoMissileCompat.getWorldPosition(var0);
+         return var2 != null && var2.distanceTo(var1) > 1000.0;
+      } else {
+         return false;
+      }
+   }
+
+   public static void appendDisplayContacts(ConnectedDisplayBlockEntity var0, List<Contact> var1, Vec3 var2, double var3, Vec3 var5) {
+      Level var6 = var0.getLevel();
+      if (var6 != null) {
+         HashSet var7 = new HashSet();
+
+         for (Contact var9 : var1) {
+            var7.add(var9.key().id());
+         }
+
+         HashSet var10 = new HashSet();
+         scanEntities(
+            var6,
+            var2,
+            var3,
+            var7x -> {
+               if (var10.add(var7x.getUUID()) && !var7.contains(var7x.getUUID())) {
+                  if (!isOwnFireControlOrdnance(var7x)) {
+                     boolean var8 = TargetClassifier.isCompatMissile(var7x);
+                     if (var8
+                        || !MianbaoAirDefenseCompat.isMissile(var7x)
+                           && !MianbaoMissileCompat.isGuidedMissile(var7x)
+                           && !MianbaoCruiseMissileCompat.isRadarMissile(var7x)
+                           && !MianbaoAircraftCompat.isAirToGroundMissile(var7x)) {
+                        if (var8) {
+                           Vec3 var9x = MianbaoMissileCompat.getWorldPosition(var7x);
+                           Vec3 var10x = MianbaoMissileCompat.getWorldVelocity(var7x);
+                           double var11 = var9x.distanceTo(var2);
+                           if (!(var11 > var3) && !(var11 < 1.0) && (!isStealthCruiseMissile(var7x) || !(var11 > 1000.0))) {
+                              Vec3 var13 = var9x.subtract(var2).normalize();
+                              double var14 = -var10x.subtract(var5).dot(var13) * 20.0;
+                              var1.add(new Contact(new TargetKey(var7x.getUUID(), false), Set.of(), var9x, var10x, var7x.getBoundingBox(), var11, var14, true));
+                           }
+                        }
+                     }
+                  }
+               }
+            }
+         );
+         appendShaolibDisplayContacts(var6, var1, var2, var3, var5, var7);
+         appendMathDisplayContacts(var6, var1, var7, var2, var3, var5);
+         stripTerrainBlockedDisplay(var6, var2, var3, var1, firecontrolcompat$own(var0), var0);
+      }
+   }
+
+   private static void appendMathDisplayContacts(Level var0, List<Contact> var1, Set<UUID> var2, Vec3 var3, double var4, Vec3 var6) {
+      try {
+         if (rootLevel(var0) instanceof ServerLevel var8 && var3 != null) {
+            Vec3 var9 = var6 == null ? Vec3.ZERO : var6;
+            double var10 = var4 * var4;
+
+            for (Entity var13 : MathematicalMissileManager.missiles(var8)) {
+               if (var13 != null && !var13.isRemoved()) {
+                  UUID var14 = var13.getUUID();
+                  if (var14 != null && !var2.contains(var14)) {
+                     Vec3 var15 = var13.position();
+                     if (var15 != null) {
+                        double var16 = var15.distanceTo(var3);
+                        if (!(var16 > var4) && !(var16 < 1.0)) {
+                           Vec3 var18 = var13.getDeltaMovement() == null ? Vec3.ZERO : var13.getDeltaMovement();
+                           Vec3 var19 = var15.subtract(var3).normalize();
+                           double var20 = -var18.subtract(var9).dot(var19) * 20.0;
+                           var1.add(new Contact(new TargetKey(var14, false), Set.of(), var15, var18, new AABB(var15, var15).inflate(1.5), var16, var20, true));
+                           var2.add(var14);
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      } catch (Throwable var22) {
+      }
+   }
+
+   public static void appendRadarContacts(StabilizerControllerBlockEntity var0, List<RadarContact> var1) {
+      Level var2 = var0.getLevel();
+      if (var2 != null) {
+         Vec3 var3 = var0.getRadarOrigin();
+         boolean var4 = var0.isAircraftRadarMode();
+         double var5 = var4 ? var0.getAircraftRadarRange() : var0.getRadarRange();
+         HashSet var7 = new HashSet();
+
+         for (RadarContact var9 : var1) {
+            var7.add(var9.subLevelId());
+         }
+
+         HashSet var24 = new HashSet();
+         int var25 = 0;
+         int var10 = 0;
+         int var11 = 0;
+         int var12 = 0;
+         int var13 = 0;
+         int var14 = 0;
+
+         for (Entity var16 : firecontrolcompat$candidates(var2, var0, var3, var5)) {
+            var25++;
+            if (!var24.add(var16.getUUID()) || var7.contains(var16.getUUID())) {
+               var14++;
+            } else if (isOwnFireControlOrdnance(var16)) {
+               var10++;
+            } else if (!isOrdnance(var16) && !MathematicalMissileManager.contains(var16)) {
+               var11++;
+            } else {
+               Vec3 var17 = MianbaoMissileCompat.getWorldPosition(var16);
+               AABB var18 = var16.getBoundingBox();
+               if (var17 == null || var18 == null) {
+                  var11++;
+               } else if (outsideCruiseStealth(var17, var3, var16)) {
+                  var12++;
+               } else if (!inRadarVolume(var0, var4, var3, var17, var18, var5)) {
+                  var12++;
+               } else {
+                  var1.add(new RadarContact(var16.getUUID(), var17, MianbaoMissileCompat.getWorldVelocity(var16), var18, Set.of(), true));
+                  var13++;
+               }
+            }
+         }
+
+         int var26 = var1.size();
+         appendShaolibRadarContacts(var2, var1, var7, var0, var4, var3, var5);
+         int var27 = var1.size() - var26;
+         int var28 = var1.size();
+         appendMathRadarContacts(var2, var1, var7, var3, var5);
+         int var29 = var1.size() - var28;
+         int var19 = var13 + var27 + var29;
+         CompatScanner.TerrainReport var20 = stripTerrainBlocked(var2, var3, var5, var1, firecontrolcompat$own(var0), var0);
+         int var21 = var20.occluded();
+         long var22 = var2.getGameTime();
+         if (var19 > 0 || radarAppendLogAt == 0L || var22 - radarAppendLogAt >= 40L) {
+            radarAppendLogAt = var22;
+            FireControlCompat.LOGGER
+               .info(
+                  "radar append: scope=controller entities={} iffallowed={} occluded={} added={} already={} friendly={} notordnance={} terrain={} contacts={} range={} total={} kind=entity:{},shaolib:{},math:{}",
+                  new Object[]{var25, var25 - var10 - var11 - var14, var12, var13, var14, var10, var11, var21, var1.size(), var5, var19, var13, var27, var29}
+               );
+         }
+      }
+   }
+
+   public static void appendMathRadarContacts(Level var0, List<RadarContact> var1, Set<UUID> var2, Vec3 var3, double var4) {
+      int var6 = 0;
+      int var7 = 0;
+      int var8 = 0;
+      int var9 = 0;
+      String var10 = "none";
+
+      try {
+         if (!(rootLevel(var0) instanceof ServerLevel var12)) {
+            var10 = "no-level";
+            reportMathRadar(null, 0, 0, 0, 0, var10, var1.size());
+            return;
+         }
+
+         double var13 = var4 * var4;
+
+         for (Entity var16 : MathematicalMissileManager.missiles(var12)) {
+            var6++;
+            if (var16 != null && !var16.isRemoved()) {
+               UUID var17 = var16.getUUID();
+               if (var17 != null) {
+                  Vec3 var18 = var16.position();
+                  if (var18 != null) {
+                     if (var2.contains(var17)) {
+                        var8++;
+                     } else if (var3 != null && var18.distanceToSqr(var3) > var13) {
+                        var9++;
+                     } else {
+                        AABB var19 = new AABB(var18, var18).inflate(1.5);
+                        Vec3 var20 = var16.getDeltaMovement() == null ? Vec3.ZERO : var16.getDeltaMovement();
+                        var1.add(new RadarContact(var17, var18, var20, var19, Set.of(), true));
+                        var2.add(var17);
+                        var7++;
+                     }
+                  }
+               }
+            }
+         }
+
+         if (var6 == 0) {
+            var10 = "mirror-empty";
+         } else if (var7 == 0) {
+            var10 = var8 > 0 ? "dedup" : (var9 > 0 ? "out-of-range" : "none");
+         }
+
+         reportMathRadar(var12, var6, var7, var8, var9, var10, var1.size());
+         // 判据（1.80）：上游在控制器侧也把同一张数学弹表扫进雷达（RadarMissileTarget.isRadarMissile，
+          // 含 FireControlMissileOwnership.isManaged），显示器侧只认它自己的雷达弹/空地弹 —— 所以本段
+          // 注入不能整体删；这一行给出"上游 + 我们"最终共几个接触、有没有重复符号。
+          try {
+             int var24 = 0;
+             Set<UUID> var25 = new HashSet<>();
+             for (RadarContact var26 : var1) {
+                if (var26 != null && var26.subLevelId() != null && !var25.add(var26.subLevelId())) {
+                   var24++;
+                }
+             }
+             FireControlCompat.LOGGER.info(
+                   "radar contact: math rounds={} source=ours+upstream injected={} dup={} total={}",
+                   var6, var7, var24, var1.size());
+          } catch (Throwable var27) {
+          }
+         if (var7 > 0) {
+            RadarContact var23 = (RadarContact)var1.get(var1.size() - 1);
+            long var24 = var12.getGameTime();
+            if (mathContactLogAt == 0L || var24 - mathContactLogAt >= 40L) {
+               mathContactLogAt = var24;
+               FireControlCompat.LOGGER
+                  .info(
+                     "math contact injected: id={} pos={} speed={} count={} total={}",
+                     new Object[]{
+                        var23.subLevelId(),
+                        var23.center(),
+                        String.format(Locale.ROOT, "%.3f", var23.velocity() == null ? 0.0 : var23.velocity().length()),
+                        var7,
+                        var1.size()
+                     }
+                  );
+            }
+         }
+      } catch (Throwable var21) {
+         FireControlCompat.LOGGER.info("math contact injection skipped: {}", var21.toString());
+      }
+   }
+
+   private static void reportMathRadar(ServerLevel var0, int var1, int var2, int var3, int var4, String var5, int var6) {
+      long var7 = var0 == null ? 0L : var0.getGameTime();
+      if (var2 != 0 || radarAppendLogAt == 0L || var7 - radarAppendLogAt >= 40L) {
+         radarAppendLogAt = var7;
+         FireControlCompat.LOGGER
+            .info("math radar: mirror={} added={} dedup={} out-of-range={} reason={} contacts={}", new Object[]{var1, var2, var3, var4, var5, var6});
+      }
+   }
+
+   private static double submergedPart(Level var0, AABB var1) {
+      int var2 = 0;
+      int var3 = 0;
+
+      for (int var4 = 0; var4 <= 2; var4++) {
+         double var5 = var1.minX + (var1.maxX - var1.minX) * var4 / 2.0;
+
+         for (int var7 = 0; var7 <= 2; var7++) {
+            double var8 = var1.minY + (var1.maxY - var1.minY) * var7 / 2.0;
+
+            for (int var10 = 0; var10 <= 2; var10++) {
+               double var11 = var1.minZ + (var1.maxZ - var1.minZ) * var10 / 2.0;
+               var3++;
+               if (!var0.getFluidState(BlockPos.containing(var5, var8, var11)).isEmpty()) {
+                  var2++;
+               }
+            }
+         }
+      }
+
+      return var3 == 0 ? 0.0 : (double)var2 / var3;
+   }
+
+   public static CompatScanner.TerrainReport stripTerrainBlocked(Level var0, Vec3 var1, double var2, List<RadarContact> var4) {
+      return stripTerrainBlocked(var0, var1, var2, var4, Set.of(), var0);
+   }
+
+   public static CompatScanner.TerrainReport stripTerrainBlocked(Level var0, Vec3 var1, double var2, List<RadarContact> var4, Set<UUID> var5, Object var6) {
+      if (var0 == null || var1 == null || var4 == null || var4.isEmpty()) {
+         CompatScanner.TerrainReport var37 = new CompatScanner.TerrainReport(var4 == null ? 0 : var4.size(), 0, 0, 0, 0, 0, 0, "disabled");
+         reportOcclusion(var0, var37);
+         return var37;
+      } else if (!OcclusionSwitch.enabled()) {
+         CompatScanner.TerrainReport var36 = new CompatScanner.TerrainReport(var4.size(), var4.size(), 0, 0, 0, 0, 0, "disabled");
+         reportOcclusion(var0, var36);
+         firecontrolcompat$logSkipOff("controller", var0);
+         return var36;
+      } else {
+         CompatScanner.TerrainReport var7 = firecontrolcompat$stripUpstream(
+            "radar",
+            var0,
+            var1,
+            var2,
+            var4,
+            var0x -> var0x == null ? null : new Spot(var0x.subLevelId(), var0x.center(), var0x.bounds(), var0x.memberIds()),
+            var5,
+            var6
+         );
+         if (var7 != null) {
+            return var7;
+         } else {
+            long var8 = firecontrolcompat$tick(var0);
+            String var10 = firecontrolcompat$dimension(var0);
+            OcclusionPerf.beginSweep();
+            firecontrolcompat$beginSweepBudget();
+            BlockSpace var11 = firecontrolcompat$space(var0, var1, var8);
+            double var12 = var2 * 1.5;
+            double var14 = var12 * var12;
+            double var16 = firecontrolcompat$sightLimit(var2);
+            double var18 = var16 * var16;
+            int var20 = var4.size();
+            int[] var21 = new int[3];
+            int[] var22 = new int[1];
+            boolean var23 = firecontrolcompat$enter(var0, var11, var1, var2, var20);
+            int[] var25 = new int[]{var23 ? 2 : 0};
+            int[] var26 = new int[]{2400};
+            long[] var27 = new long[1];
+            long[] var28 = new long[1];
+            int[] var29 = new int[1];
+            var4.removeIf(var17 -> {
+               Vec3 var18x = var17 == null ? null : var17.center();
+               if (var18x == null) {
+                  return false;
+               } else {
+                  double var19 = var18x.distanceToSqr(var1);
+                  if (var19 > var14) {
+                     return false;
+                  } else if (var19 > var18) {
+                     OcclusionPerf.skipRange();
+                     return false;
+                  } else if (firecontrolcompat$tooFast(var17)) {
+                     OcclusionPerf.skipFast();
+                     return false;
+                  } else {
+                     Object var21x = firecontrolcompat$memoKey(var17, var1, var18x);
+                     if (SWEEP_MEMO.containsKey(var21x)) {
+                        String var26x = SWEEP_MEMO.get(var21x);
+                        if (var26x != null && !var26x.isEmpty()) {
+                           switch (var26x) {
+                              case "fluid":
+                                 var21[0]++;
+                                 break;
+                              case "submerged":
+                                 var21[2]++;
+                                 break;
+                              default:
+                                 var21[1]++;
+                           }
+
+                           return true;
+                        } else {
+                           OcclusionPerf.skipCache();
+                           return false;
+                        }
+                     } else if (firecontrolcompat$outOfBudget()) {
+                        OcclusionPerf.skipBudget();
+                        return false;
+                     } else {
+                        CompatScanner.Sight var22x = new CompatScanner.Sight();
+                        boolean var23x = firecontrolcompat$sightCached(var10, var8, var11, var1, var18x, var17.bounds(), var22, var22x, var26, var27, var28);
+                        if (var23x) {
+                           if (SWEEP_MEMO.size() < 512) {
+                              SWEEP_MEMO.put(var21x, "");
+                           }
+
+                           return false;
+                        } else {
+                           if (SWEEP_MEMO.size() < 512) {
+                              SWEEP_MEMO.put(var21x, var22x.reason == null ? "" : var22x.reason);
+                           }
+
+                           if (var25[0] > 0) {
+                              var25[0]--;
+                              firecontrolcompat$reportRay(var0, var1, var18x, var19, var22x);
+                           }
+
+                           if (var22x.reason == null) {
+                              return false;
+                           } else {
+                              if ("march".equals(var22x.method)) {
+                                 var29[0]++;
+                              }
+
+                              String var24 = var22x.reason;
+                              switch (var24) {
+                                 case "fluid":
+                                    var21[0]++;
+                                    break;
+                                 case "submerged":
+                                    var21[2]++;
+                                    break;
+                                 default:
+                                    var21[1]++;
+                              }
+
+                              return true;
+                           }
+                        }
+                     }
+                  }
+               }
+            });
+            firecontrolcompat$endSweepBudget();
+            int var30 = var21[0];
+            int var31 = var21[1];
+            int var32 = var21[2];
+            int var33 = var30 + var32 + var31;
+            String var34 = var22[0] > 0 ? "raycast-fail" : (var11 != null && var11.isPlot() ? "plot" : "none");
+            CompatScanner.TerrainReport var35 = new CompatScanner.TerrainReport(var20, var20 - var33, var33, var30, var31, var32, var22[0], var34);
+            reportOcclusion(var0, var35);
+            firecontrolcompat$reportPerf(var8);
+            if (var23 && (var29[0] > 0 || var28[0] > 0L || var20 > 0)) {
+               FireControlCompat.LOGGER
+                  .info(
+                     "occlusion scope=radar: called=true total={} occluded={} visible={} march={} marched-samples={} marched-solid={} budget={} space={}",
+                     new Object[]{var20, var33, var20 - var33, var29[0], var27[0], var28[0], var26[0], var11 == null ? "-" : var11.id()}
+                  );
+            }
+
+            return var35;
+         }
+      }
+   }
+
+   private static Object firecontrolcompat$memoKey(RadarContact var0, Vec3 var1, Vec3 var2) {
+      try {
+         UUID var3 = var0.subLevelId();
+         if (var3 != null) {
+            return var3;
+         }
+      } catch (Throwable var4) {
+      }
+
+      return new CompatScanner.SweepCells(cell(var1.x), cell(var1.y), cell(var1.z), cell(var2.x), cell(var2.y), cell(var2.z));
+   }
+
+   private static int cell(double var0) {
+      return Double.isFinite(var0) ? (int)Math.floor(var0) / 4 : Integer.MIN_VALUE;
+   }
+
+   private static void firecontrolcompat$beginSweepBudget() {
+      sweepDeadline = System.nanoTime() + 4000000L;
+      if (!SWEEP_MEMO.isEmpty()) {
+         SWEEP_MEMO.clear();
+      }
+   }
+
+   private static void firecontrolcompat$endSweepBudget() {
+      sweepDeadline = 0L;
+   }
+
+   private static boolean firecontrolcompat$outOfBudget() {
+      return sweepDeadline != 0L && System.nanoTime() > sweepDeadline;
+   }
+
+   private static boolean firecontrolcompat$tooFast(RadarContact var0) {
+      try {
+         Vec3 var1 = var0 == null ? null : var0.velocity();
+         return var1 != null && var1.lengthSqr() > 64.0;
+      } catch (Throwable var2) {
+         return false;
+      }
+   }
+
+   @Deprecated
+   private static double firecontrolcompat$downsampledBlocked(Level var0, Vec3 var1, Vec3 var2, double var3) {
+      if (var0 != null && var1 != null && var2 != null && var3 > 256.0) {
+         long var5 = PerfProbe.OCCLUSION_SAMPLE.begin();
+
+         try {
+            MutableBlockPos var7 = new MutableBlockPos();
+            double var8 = var3 - 2.0;
+
+            for (double var10 = Math.max(2.5, var3 - 4.0); var10 < var8; var10++) {
+               OcclusionPerf.refinedStep();
+               if (firecontrolcompat$solidAt(var0, var1, var2, var10, var3, var7)) {
+                  return var10;
+               }
+            }
+
+            double var26 = var3 - 4.0;
+            double var27 = Math.max(8.0, var3 / 384.0);
+            int var14 = 0;
+
+            for (double var15 = 2.5; var15 < var26; var15 += var27) {
+               OcclusionPerf.coarseStep();
+               if (++var14 >= 16) {
+                  var14 = 0;
+                  if (firecontrolcompat$outOfBudget()) {
+                     OcclusionPerf.skipBudget();
+                     return -1.0;
+                  }
+               }
+
+               if (firecontrolcompat$solidAt(var0, var1, var2, var15, var3, var7)) {
+                  double var17 = Math.max(2.5, var15 - var27);
+
+                  for (double var19 = var17; var19 <= var15 + 1.0E-9; var19++) {
+                     OcclusionPerf.refinedStep();
+                     if (firecontrolcompat$solidAt(var0, var1, var2, var19, var3, var7)) {
+                        return var19;
+                     }
+                  }
+
+                  return var15;
+               }
+            }
+
+            return -1.0;
+         } finally {
+            PerfProbe.OCCLUSION_SAMPLE.record(var5);
+         }
+      } else {
+         return -1.0;
+      }
+   }
+
+   private static boolean firecontrolcompat$solidAt(Level var0, Vec3 var1, Vec3 var2, double var3, double var5, MutableBlockPos var7) {
+      double var8 = var3 / var5;
+      if (var8 > 0.0 && var8 < 1.0) {
+         Vec3 var10 = var1.lerp(var2, var8);
+         var7.set(var10.x, var10.y, var10.z);
+
+         BlockState var11;
+         try {
+            var11 = var0.getBlockState(var7);
+         } catch (RuntimeException var14) {
             return false;
-        }
-        ResourceLocation id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        return CRUISE_MISSILE.equals(id) || CRUISE_LOW_MISSILE.equals(id);
-    }
+         }
 
-    /** A cruise missile stays invisible to radar while outside its stealth range. */
-    private static boolean outsideCruiseStealth(Vec3 center, Vec3 origin, Entity entity) {
-        return isStealthCruiseMissile(entity) && center.distanceTo(origin) > CRUISE_STEALTH_RANGE;
-    }
-
-    /**
-     * Removes radar contacts for the stealth cruise missiles that fire
-     * control's own native scans painted anyway. The native
-     * {@code scanRadarMissilesInLevel} / {@code scan} pass adds the two
-     * cruise missiles through {@code MianbaoCruiseMissileCompat} before this
-     * mod's appended contacts run, so the stealth gate has to run on the
-     * finished list rather than only on appended candidates.
-     */
-    public static void stripStealthCruiseContactsRadar(
-            Level level,
-            List<StabilizerControllerBlockEntity.RadarContact> contacts,
-            Vec3 origin
-    ) {
-        if (level == null || origin == null || contacts == null || contacts.isEmpty()) {
-            return;
-        }
-        contacts.removeIf(contact -> {
-            Entity entity = contact == null ? null : firecontrolcompat$entityById(level, contact.subLevelId());
-            return outsideCruiseStealth(entity, origin);
-        });
-    }
-
-    /** Display-side twin of {@link #stripStealthCruiseContactsRadar}. */
-    public static void stripStealthCruiseContactsDisplay(
-            Level level,
-            List<ConnectedDisplayBlockEntity.Contact> contacts,
-            Vec3 origin
-    ) {
-        if (level == null || origin == null || contacts == null || contacts.isEmpty()) {
-            return;
-        }
-        contacts.removeIf(contact -> {
-            Entity entity = contact == null || contact.key() == null ? null : firecontrolcompat$entityById(level, contact.key().id());
-            return outsideCruiseStealth(entity, origin);
-        });
-    }
-
-    private static Entity firecontrolcompat$entityById(Level level, UUID id) {
-        if (level == null || id == null) {
-            return null;
-        }
-        if (level instanceof ServerLevel serverLevel) {
-            return serverLevel.getEntity(id);
-        }
-        return null;
-    }
-
-    private static boolean outsideCruiseStealth(Entity entity, Vec3 origin) {
-        if (entity == null || !isStealthCruiseMissile(entity)) {
+         if (!var11.isAir() && var11.getFluidState().isEmpty()) {
+            try {
+               return !var11.getCollisionShape(var0, var7).isEmpty();
+            } catch (RuntimeException var13) {
+               return false;
+            }
+         } else {
             return false;
-        }
-        Vec3 center = MianbaoMissileCompat.getWorldPosition(entity);
-        return center != null && center.distanceTo(origin) > CRUISE_STEALTH_RANGE;
-    }
-    /** Appends hostile-entity and Shaolib contacts to the connected display scan. */
-    public static void appendDisplayContacts(
-            ConnectedDisplayBlockEntity display,
-            List<ConnectedDisplayBlockEntity.Contact> found,
-            Vec3 origin,
-            double radarRange,
-            Vec3 radarVelocity
-    ) {
-        Level level = display.getLevel();
-        if (level == null) {
-            return;
-        }
-        Set<UUID> existing = new HashSet<>();
-        for (ConnectedDisplayBlockEntity.Contact contact : found) {
-            existing.add(contact.key().id());
-        }
-        Set<UUID> visited = new HashSet<>();
+         }
+      } else {
+         return false;
+      }
+   }
 
-        scanEntities(level, origin, radarRange, entity -> {
-            if (!visited.add(entity.getUUID()) || existing.contains(entity.getUUID())) {
-                return;
+   private static double firecontrolcompat$sightLimit(double var0) {
+      return Math.min(var0 * 1.5, Math.max(512.0, var0));
+   }
+
+   private static long firecontrolcompat$tick(Level var0) {
+      try {
+         return var0 == null ? 0L : var0.getGameTime();
+      } catch (Throwable var2) {
+         return 0L;
+      }
+   }
+
+   private static void firecontrolcompat$reportPerf(long var0) {
+      try {
+         String var2 = OcclusionPerf.reportIfDue(var0);
+         if (var2 != null) {
+            FireControlCompat.LOGGER.info(var2);
+         }
+
+         String var3 = OcclusionPerf.downsampleIfDue(var0);
+         if (var3 != null) {
+            FireControlCompat.LOGGER.info(var3);
+         }
+      } catch (RuntimeException var4) {
+      }
+   }
+
+   private static BlockSpace firecontrolcompat$root(Level var0, long var1) {
+      if (rootMemoOut != null && rootMemoIn == var0 && var1 - rootMemoAt < 20L) {
+         return rootMemoOut;
+      } else {
+         BlockSpace var3 = SubLevelPositions.rootSpace(var0);
+         rootMemoIn = var0;
+         rootMemoOut = var3;
+         rootMemoAt = var1;
+         return var3;
+      }
+   }
+
+   private static String firecontrolcompat$dimension(Level var0) {
+      long var1 = firecontrolcompat$tick(var0);
+      if (dimensionMemoOut != null && dimensionMemoIn == var0 && var1 - dimensionMemoAt < 40L) {
+         return dimensionMemoOut;
+      } else {
+         String var3 = "-";
+
+         try {
+            var3 = var0 == null ? "-" : var0.dimension().location().toString();
+         } catch (Throwable var5) {
+         }
+
+         dimensionMemoIn = var0;
+         dimensionMemoOut = var3;
+         dimensionMemoAt = var1;
+         return var3;
+      }
+   }
+
+   @Deprecated
+   private static boolean firecontrolcompat$sightCached(
+      String var0, long var1, BlockSpace var3, Vec3 var4, Vec3 var5, AABB var6, int[] var7, CompatScanner.Sight var8, int[] var9, long[] var10, long[] var11
+   ) {
+      if (var4 == null || var5 == null) {
+         return false;
+      } else if (OcclusionCache.isClear(var0, var4.x, var4.y, var4.z, var5.x, var5.y, var5.z, var1)) {
+         OcclusionPerf.skipCache();
+         return true;
+      } else {
+         int var12 = var7 == null ? 0 : var7[0];
+         firecontrolcompat$sight(var3, var4, var5, var6, var7, var8, var9, var10, var11);
+         if (var8 != null && var8.reason == null && (var7 == null || var7[0] == var12)) {
+            OcclusionCache.rememberClear(var0, var4.x, var4.y, var4.z, var5.x, var5.y, var5.z, var1);
+         }
+
+         return false;
+      }
+   }
+
+   private static boolean firecontrolcompat$enter(Level var0, BlockSpace var1, Vec3 var2, double var3, int var5) {
+      long var6 = 0L;
+
+      try {
+         var6 = var0.getGameTime();
+      } catch (Throwable var12) {
+      }
+
+      boolean var8 = enterLogAt == 0L || var6 - enterLogAt >= 40L;
+      if (!var8) {
+         return false;
+      } else {
+         enterLogAt = var6;
+         String var9 = firecontrolcompat$dimension(var0);
+         boolean var10 = false;
+
+         try {
+            var10 = var1 != null && var1.level != null && var1.level.hasChunkAt(BlockPos.containing(var2));
+         } catch (Throwable var13) {
+         }
+
+         FireControlCompat.LOGGER
+            .info(
+               "occlusion enter: total={} reason={} origin={} range={} level={} clip={} root={} sublevel={} chunk={} mode={} space={}",
+               new Object[]{
+                  var5,
+                  var5 <= 0 ? "no-contacts" : "sweep",
+                  var2,
+                  var3,
+                  var9,
+                  var1 == null ? "-" : var1.id(),
+                  var1 != null && !var1.isPlot(),
+                  var1 != null && var1.isPlot(),
+                  var10,
+                  firecontrolcompat$modeName(),
+                  var1 == null ? "-" : var1.id()
+               }
+            );
+         return true;
+      }
+   }
+
+   private static String firecontrolcompat$modeName() {
+      return switch (spaceMode) {
+         case 1 -> "root";
+         case 2 -> "plot";
+         default -> "unknown";
+      };
+   }
+
+   private static BlockSpace firecontrolcompat$space(Level var0, Vec3 var1, long var2) {
+      boolean var4 = spaceMode == 0 || spaceProbeAt == 0L || var2 - spaceProbeAt >= 200L;
+      if (!var4) {
+         if (spaceMode == 2) {
+            BlockSpace var14 = spacePlot;
+            if (var14 != null) {
+               return var14;
             }
-            if (isOwnFireControlOrdnance(entity)) {
-                return;
-            }
-            boolean ownMissile = TargetClassifier.isCompatMissile(entity);
-            if (!ownMissile && (MianbaoAirDefenseCompat.isMissile(entity)
-                    || MianbaoMissileCompat.isGuidedMissile(entity)
-                    || MianbaoCruiseMissileCompat.isRadarMissile(entity)
-                    || MianbaoAircraftCompat.isAirToGroundMissile(entity))) {
-                return;
-            }
-            if (!ownMissile) {
-                return;
-            }
-            Vec3 center = MianbaoMissileCompat.getWorldPosition(entity);
-            Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(entity);
-            double distance = center.distanceTo(origin);
-            if (distance > radarRange || distance < 1.0
-                    || (isStealthCruiseMissile(entity) && distance > CRUISE_STEALTH_RANGE)) {
-                return;
-            }
-            Vec3 los = center.subtract(origin).normalize();
-            double closing = -velocity.subtract(radarVelocity).dot(los) * 20.0;
-            found.add(new ConnectedDisplayBlockEntity.Contact(
-                    new ConnectedDisplayBlockEntity.TargetKey(entity.getUUID(), false),
-                    Set.of(),
-                    center,
-                    velocity,
-                    entity.getBoundingBox(),
-                    distance,
-                    closing,
-                    true
-            ));
-        });
+         }
 
-        appendShaolibDisplayContacts(level, found, origin, radarRange, radarVelocity, existing);
-        // The display radar is a radar: it paints what its beam reaches, so it gets the same
-        // screen the controller's sweep gets. It used to run none at all, which is why a display
-        // kept showing hulls behind hills that the mount's own list had already dropped.
-        stripTerrainBlockedDisplay(level, origin, radarRange, found);
-    }
+         return firecontrolcompat$root(var0, var2);
+      } else {
+         spaceProbeAt = var2;
+         BlockSpace var5 = firecontrolcompat$root(var0, var2);
+         BlockSpace var6 = var1 == null ? null : SubLevelPositions.plotSpace(var0, var1, var5 == null ? null : var5.level);
+         CompatScanner.Probe var7 = firecontrolcompat$probe(var5, var1, "root");
+         CompatScanner.Probe var8 = var6 == null ? null : firecontrolcompat$probe(var6, var1, "plot");
+         boolean var9 = var7 != null && var7.healthy();
+         boolean var10 = var8 != null && var8.healthy();
+         int var11 = spaceMode;
+         String var12;
+         BlockSpace var13;
+         if (var9) {
+            var13 = var5;
+            spaceMode = 1;
+            var12 = var6 == null ? "root-only" : "root-healthy";
+         } else if (var10) {
+            var13 = var6;
+            spaceMode = 2;
+            var12 = "root-blind";
+         } else if (var6 != null) {
+            var13 = var5;
+            spaceMode = 1;
+            var12 = "both-blind";
+         } else {
+            var13 = var5;
+            spaceMode = 1;
+            var12 = "root-blind-no-sublevel";
+         }
 
-    /**
-     * Sweeps between two full entity searches. Finding the candidates costs a
-     * walk of every entity inside the radar range, while a candidate's position
-     * and velocity are read fresh on every sweep, so the search only has to run
-     * often enough to notice ordnance that appeared a moment ago.
-     */
-    private static final int SCAN_REFRESH_TICKS = 4;
-
-    private static final Map<StabilizerControllerBlockEntity, CachedScan> SCAN_CACHE =
-            Collections.synchronizedMap(new WeakHashMap<>());
-
-    /** Body of a recycled entity id could be anything, so the list keeps the entities themselves. */
-    private record CachedScan(long tick, List<Entity> candidates) {
-    }
-
-    /** Appends hostile-entity and Shaolib contacts to the stabilizer controller radar scan. */
-    public static void appendRadarContacts(StabilizerControllerBlockEntity controller, List<StabilizerControllerBlockEntity.RadarContact> contacts) {
-        Level level = controller.getLevel();
-        if (level == null) {
-            return;
-        }
-        Vec3 origin = controller.getRadarOrigin();
-        boolean aircraft = controller.isAircraftRadarMode();
-        double range = aircraft ? controller.getAircraftRadarRange() : controller.getRadarRange();
-        Set<UUID> existing = new HashSet<>();
-        for (StabilizerControllerBlockEntity.RadarContact contact : contacts) {
-            existing.add(contact.subLevelId());
-        }
-        Set<UUID> visited = new HashSet<>();
-
-        // Every stage of the gate is counted, because "appended=0" on its own says nothing about
-        // which gate emptied the list: no candidates at all, all of them already painted, all of
-        // them friendly, or all of them outside the volume. The counters are reported once per
-        // RADAR_APPEND_LOG_TICKS and immediately when anything was added.
-        int candidates = 0;
-        int friendly = 0;
-        int notOrdnance = 0;
-        int occluded = 0;
-        int added = 0;
-        int alreadyPainted = 0;
-        for (Entity entity : firecontrolcompat$candidates(level, controller, origin, range)) {
-            candidates++;
-            if (!visited.add(entity.getUUID()) || existing.contains(entity.getUUID())) {
-                alreadyPainted++;
-                continue;
-            }
-            if (isOwnFireControlOrdnance(entity)) {
-                friendly++;
-                continue;
-            }
-            // The candidate list is already built from {@link #isOrdnance}, so this is the whole
-            // family of flying ordnance, not only this mod's own rounds. It used to accept only
-            // {@code TargetClassifier.isCompatMissile} here, which meant the pack's own guided
-            // and cruise missiles were fetched by the sweep and then dropped on this line - the
-            // one gate that could empty the append while everything around it looked healthy.
-            // A contact the native sweep already painted is skipped by the UUID test above, so
-            // letting the family through cannot paint a missile twice.
-            //
-            // A round the pack is flying in mathematical mode is accepted by name as well: its
-            // entity never joins the level, so the sweep only ever sees it through this mod's own
-            // candidate cache when the pack lists it, and this makes the acceptance explicit
-            // rather than a side effect of which class the round happens to be.
-            if (!isOrdnance(entity)
-                    && !com.qkdream.firecontrolcompat.missile.MathMissileMirror.contains(entity)) {
-                notOrdnance++;
-                continue;
-            }
-            Vec3 center = MianbaoMissileCompat.getWorldPosition(entity);
-            AABB bounds = entity.getBoundingBox();
-            if (center == null || bounds == null) {
-                // An ordnance class that cannot say where it is paints nothing; counted so a
-                // family-wide position lookup failure is visible rather than silently zero.
-                notOrdnance++;
-                continue;
-            }
-            if (outsideCruiseStealth(center, origin, entity)) {
-                occluded++;
-                continue;
-            }
-            if (!inRadarVolume(controller, aircraft, origin, center, bounds, range)) {
-                occluded++;
-                continue;
-            }
-            contacts.add(new StabilizerControllerBlockEntity.RadarContact(
-                    entity.getUUID(),
-                    center,
-                    MianbaoMissileCompat.getWorldVelocity(entity),
-                    bounds,
-                    Set.of(),
-                    // Ordnance, not a structure: the radar list and everything
-                    // built on it - interception priority, the diving hand
-                    // over, the automatic defense - is decided by this flag.
-                    true
-            ));
-            added++;
-        }
-
-        appendShaolibRadarContacts(level, contacts, existing, controller, aircraft, origin, range);
-        appendMathRadarContacts(level, contacts, existing, origin, range);
-        // Terrain culling runs over the whole list, native contacts included; what it removed is
-        // reported so a sweep whose finds were all screened by ground is not read as "no data".
-        // The screen itself is also the reason the report below carries a terrain count: something
-        // that was found and then hidden is a different story from something that was never found.
-        TerrainReport screen = stripTerrainBlocked(level, origin, range, contacts);
-        int terrain = screen.occluded();
-        long now = level.getGameTime();
-        if (added > 0 || radarAppendLogAt == 0L || now - radarAppendLogAt >= RADAR_APPEND_LOG_TICKS) {
-            radarAppendLogAt = now;
-            FireControlCompat.LOGGER.info(
-                    "radar append: entities={} iffallowed={} occluded={} added={} already={} friendly={} notordnance={} terrain={} contacts={} range={}",
-                    candidates, candidates - friendly - notOrdnance - alreadyPainted, occluded, added,
-                    alreadyPainted, friendly, notOrdnance, terrain, contacts.size(), range);
-        }
-    }
-
-    /** Quietest gap between two "math contact injected" log lines, in ticks. */
-    private static final int MATH_CONTACT_LOG_TICKS = 40;
-
-    /**
-     * Tick of the last "math radar" line, or {@code 0} before the first one.
-     *
-     * <p>The seed is tested directly. Seeding with {@code Long.MIN_VALUE} and asking
-     * {@code now - stamp >= 100} overflows - {@code now + 2^63} wraps to a negative number for
-     * every positive game time - so the comparison stayed false forever and the line was never
-     * printed, which read as "no math contact was ever injected".</p>
-     */
-    private static long mathContactLogAt;
-
-    /** Quietest gap between two "radar append" summary lines, in ticks. */
-    private static final int RADAR_APPEND_LOG_TICKS = 40;
-
-    private static long radarAppendLogAt;
-
-    /**
-     * Adds fire control's mathematical missiles to the contact list.
-     *
-     * <p>Since 0.9.3 a fast guided round is a {@code VirtualMissile} record, not an entity, so an
-     * entity sweep cannot see it: the radar showed nothing at all for an incoming round that the
-     * pack was already flying. This used to read the record table out of {@code MissileManager}
-     * through reflection, and that path answered "nothing there" for a whole session - the one
-     * symptom that cannot be told apart from "no missiles in the air". The records now come from
-     * {@link com.qkdream.firecontrolcompat.missile.MathMissileMirror}, which is filled from inside
-     * the manager's own tick, and every sweep reports what the mirror held and what became of it:
-     *
-     * <pre>math radar: mirror=&lt;n&gt; added=&lt;m&gt; dedup=&lt;k&gt; reason=&lt;none|no-level|mirror-empty|dedup|out-of-range&gt;</pre>
-     *
-     * <p>The contact is flagged as ordnance, which is what the lock and interception code reads;
-     * there is no entity behind it, so anything that resolves the UUID back to an entity simply
-     * gets nothing and the contact stays a display/interception entry.</p>
-     */
-    public static void appendMathRadarContacts(
-            Level level,
-            List<StabilizerControllerBlockEntity.RadarContact> contacts,
-            Set<UUID> existing,
-            Vec3 origin,
-            double range
-    ) {
-        int mirror = 0;
-        int added = 0;
-        int dedup = 0;
-        int outOfRange = 0;
-        String reason = "none";
-        try {
-            // A controller riding a Sable sublevel still flies its rounds on the root level's
-            // manager, so the mirror has to be read for the root level.
-            Level root = rootLevel(level);
-            if (!(root instanceof ServerLevel serverLevel)) {
-                reason = "no-level";
-                reportMathRadar(null, 0, 0, 0, 0, reason, contacts.size());
-                return;
-            }
-            double rangeSqr = range * range;
-            for (com.qkdream.firecontrolcompat.missile.MathMissileMirror.Entry entry
-                    : com.qkdream.firecontrolcompat.missile.MathMissileMirror.entries(serverLevel)) {
-                mirror++;
-                if (entry == null || entry.id() == null) {
-                    continue;
-                }
-                Vec3 at = entry.position();
-                if (at == null) {
-                    continue;
-                }
-                if (existing.contains(entry.id())) {
-                    dedup++;
-                    continue;
-                }
-                if (origin != null && at.distanceToSqr(origin) > rangeSqr) {
-                    outOfRange++;
-                    continue;
-                }
-                AABB bounds = new AABB(at, at).inflate(1.5D);
-                Vec3 velocity = entry.velocity() == null ? Vec3.ZERO : entry.velocity();
-                contacts.add(new StabilizerControllerBlockEntity.RadarContact(
-                        entry.id(),
-                        at,
-                        velocity,
-                        bounds,
-                        Set.of(),
-                        true
-                ));
-                existing.add(entry.id());
-                added++;
-                // The radar list is where "selectable" begins for the radar side: from this point
-                // the sweep offers the round, so the lock cycle can pick it. Reported once per
-                // round per second by MathLocks, in the shape the acceptance criteria ask for.
-                try {
-                    com.qkdream.firecontrolcompat.missile.MathLocks.reportSelectable(
-                            com.qkdream.firecontrolcompat.missile.MathLocks.resolve(serverLevel, entry.id()),
-                            "radar");
-                } catch (Throwable ignored) {
-                    // never let evidence take the sweep down
-                }
-            }
-            if (mirror == 0) {
-                reason = "mirror-empty";
-            } else if (added == 0) {
-                reason = dedup > 0 ? "dedup" : outOfRange > 0 ? "out-of-range" : "none";
-            }
-            reportMathRadar(serverLevel, mirror, added, dedup, outOfRange, reason, contacts.size());
-            if (added > 0) {
-                StabilizerControllerBlockEntity.RadarContact last = contacts.get(contacts.size() - 1);
-                long now = serverLevel.getGameTime();
-                if (mathContactLogAt == 0L || now - mathContactLogAt >= MATH_CONTACT_LOG_TICKS) {
-                    mathContactLogAt = now;
-                    FireControlCompat.LOGGER.info(
-                            "math contact injected: id={} pos={} speed={} count={} total={}",
-                            last.subLevelId(),
-                            last.center(),
-                            String.format(java.util.Locale.ROOT, "%.3f",
-                                    last.velocity() == null ? 0.0D : last.velocity().length()),
-                            added, contacts.size());
-                }
-            }
-        } catch (Throwable failure) {
-            FireControlCompat.LOGGER.info("math contact injection skipped: {}", failure.toString());
-        }
-    }
-
-    /**
-     * One "math radar" line per {@link #RADAR_APPEND_LOG_TICKS} ticks, and one straight away
-     * whenever a record actually reached the contact list.
-     */
-    private static void reportMathRadar(
-            ServerLevel level, int mirror, int added, int dedup, int outOfRange, String reason, int total) {
-        long now = level == null ? 0L : level.getGameTime();
-        if (added == 0 && radarAppendLogAt != 0L && now - radarAppendLogAt < RADAR_APPEND_LOG_TICKS) {
-            return;
-        }
-        radarAppendLogAt = now;
-        FireControlCompat.LOGGER.info(
-                "math radar: mirror={} added={} dedup={} out-of-range={} reason={} contacts={}",
-                mirror, added, dedup, outOfRange, reason, total);
-    }
-
-    /**
-     * How much of a box stands in liquid, as a share of the box's height samples.
-     *
-     * <p>A structure is not either dry or sunk: it settles until the water is part way up the
-     * hull. Sampling the corners and the middle of the box and asking what share of those points
-     * are in fluid gives the "awash past the deck" reading a radar should honour, without walking
-     * every block of a large hull.</p>
-     */
-    private static double submergedPart(Level level, net.minecraft.world.phys.AABB box) {
-        int wet = 0;
-        int total = 0;
-        for (int i = 0; i <= 2; i++) {
-            double x = box.minX + (box.maxX - box.minX) * i / 2.0D;
-            for (int j = 0; j <= 2; j++) {
-                double y = box.minY + (box.maxY - box.minY) * j / 2.0D;
-                for (int k = 0; k <= 2; k++) {
-                    double z = box.minZ + (box.maxZ - box.minZ) * k / 2.0D;
-                    total++;
-                    if (!level.getFluidState(net.minecraft.core.BlockPos.containing(x, y, z)).isEmpty()) {
-                        wet++;
-                    }
-                }
-            }
-        }
-        return total == 0 ? 0.0D : (double) wet / (double) total;
-    }
-
-    /**
-     * Drops every contact a radar could not actually see: one under liquid, or one with the
-     * ground between it and the aerial.
-     *
-     * <p>A radar paints what its beam reaches. A hull that has slipped under the surface, or a
-     * structure tucked behind a hill, is not reflecting anything back, and painting it anyway
-     * handed the crew and the automatic defense targets they had no line to - the interception
-     * then chased a contact through a mountain. Two tests are applied here, both in world space:
-     * the contact's own block being fluid, and a block clip from the aerial to the contact that
-     * lands short of it. A contact whose centre does not fit the radar's own range gate is left
-     * alone, so a position given in another frame can never be culled by mistake.</p>
-     *
-     * <h2>Why it stopped working, and what changed</h2>
-     *
-     * <p>Two independent holes, both of which made the whole screen look "turned off":</p>
-     *
-     * <ol>
-     *   <li><b>The clip ran on the controller's own level.</b> A computer riding a Sable structure
-     *       lives on that structure's sub-level, whose blocks are addressed in the plot's
-     *       <em>stored</em> coordinates - millions of blocks away from where the structure is seen.
-     *       The origin and every contact centre are <b>world</b> positions
-     *       ({@code getRadarOrigin()} projects out of the sub-level), so the clip was cast through
-     *       a level that has no blocks along it at all: it hit nothing, every contact read as
-     *       visible, and the filter did nothing. Everything terrain-related is now done on the
-     *       <b>root</b> level, which is the level whose blocks are in the same space as the
-     *       coordinates being tested.</li>
-     *   <li><b>It ran before the overhead append.</b> {@code appendOverheadContacts} adds exactly
-     *       the ordnance the elevation window turned away - the top-attack rounds and the diving
-     *       shots - and it was called after the strip had already finished, so those contacts were
-     *       never tested at all. That is why the contacts a crew sees most of all were the ones the
-     *       ground never hid. The overhead path now tests each candidate before adding it
-     *       ({@link #overlooks}).</li>
-     * </ol>
-     *
-     * <p>The display radar ({@code appendDisplayContacts}) never had the screen at all; it now runs
-     * the same test through {@link #stripTerrainBlockedDisplay}.</p>
-     *
-     * @return what the sweep saw, so the caller can report it
-     */
-    public static TerrainReport stripTerrainBlocked(
-            Level level,
-            Vec3 origin,
-            double range,
-            List<StabilizerControllerBlockEntity.RadarContact> contacts
-    ) {
-        if (level == null || origin == null || contacts == null || contacts.isEmpty()) {
-            TerrainReport disabled = new TerrainReport(
-                    contacts == null ? 0 : contacts.size(), 0, 0, 0, 0, 0, 0, "disabled");
-            reportOcclusion(level, disabled);
-            return disabled;
-        }
-        if (!OcclusionSwitch.enabled()) {
-            // Switched off by command or config: every contact is visible. Nothing is looked up
-            // and nothing is remembered - a screen that is off must not leave state behind that
-            // changes how it behaves the moment it is switched back on.
-            TerrainReport off = new TerrainReport(
-                    contacts.size(), contacts.size(), 0, 0, 0, 0, 0, "disabled");
-            reportOcclusion(level, off);
-            return off;
-        }
-        long now = firecontrolcompat$tick(level);
-        String dimension = firecontrolcompat$dimension(level);
-        // Closes the previous sweep's cost, which is what the status command quotes as "the last
-        // tick": the rays of one sweep added up, in microseconds.
-        OcclusionPerf.beginSweep();
-        // Which level's blocks hold the world this radar stands in. Sable structures are stored in
-        // a plot region twenty million blocks away, so a ray cast in the wrong space meets nothing
-        // and every contact reads as visible - the failure this whole screen kept hiding behind.
-        SubLevelPositions.BlockSpace terrainSpace = firecontrolcompat$space(level, origin, now);
-        double loose = range * 1.5D;
-        double looseSqr = loose * loose;
-        // Beyond this the screen stops judging at all - see firecontrolcompat$sightLimit for why
-        // it can never bite inside the radar's own range. A contact left untested stays *visible*,
-        // which is the only direction this screen is allowed to be wrong in.
-        double early = firecontrolcompat$sightLimit(range);
-        double earlySqr = early * early;
-        int total = contacts.size();
-        // A lambda cannot write a local, so the three counters travel in one array. Index order is
-        // fixed here and read back below: 0 fluid, 1 terrain, 2 submerged.
-        int[] counters = new int[3];
-        int[] raycastFailed = new int[1];
-        // The one "is this filter even alive" question could not be answered from the old report:
-        // a sweep whose every contact came back visible and a sweep whose clip never ran at all
-        // printed the same line. The enter line below is unconditional (rate limited only), and it
-        // carries the three facts that decide the rest: which level the clip runs on, whether that
-        // level is the root, and whether the line of sight arithmetic has already gone non-finite.
-        boolean reportThisSweep = firecontrolcompat$enter(level, terrainSpace, origin, range, total);
-        // One terrain ray per contact, with what it hit. Kept per sweep so the line can say
-        // "candidate N is behind this block at this distance" instead of only counting.
-        boolean detailed = reportThisSweep;
-        int[] detailBudget = new int[]{detailed ? PROBE_CONTACTS : 0};
-        int[] marchBudget = new int[]{MARCH_SAMPLE_BUDGET};
-        long[] marchSamples = new long[1];
-        long[] marchSolid = new long[1];
-        int[] contested = new int[1];
-        contacts.removeIf(contact -> {
-            Vec3 at = contact == null ? null : contact.center();
-            if (at == null) {
-                return false;
-            }
-            double distanceSqr = at.distanceToSqr(origin);
-            if (distanceSqr > looseSqr) {
-                // Not where this radar's own frame would put it; leave it to the pack.
-                return false;
-            }
-            if (distanceSqr > earlySqr) {
-                OcclusionPerf.skipRange();
-                return false;
-            }
-            Sight sight = new Sight();
-            boolean fromCache = firecontrolcompat$sightCached(dimension, now, terrainSpace,
-                    origin, at, contact.bounds(), raycastFailed, sight,
-                    marchBudget, marchSamples, marchSolid);
-            if (fromCache) {
-                return false;
-            }
-            if (detailBudget[0] > 0) {
-                detailBudget[0]--;
-                firecontrolcompat$reportRay(level, origin, at, distanceSqr, sight);
-            }
-            if (sight.reason == null) {
-                return false;
-            }
-            if ("march".equals(sight.method)) {
-                contested[0]++;
-            }
-            switch (sight.reason) {
-                case "fluid" -> counters[0]++;
-                case "submerged" -> counters[2]++;
-                default -> counters[1]++;
-            }
-            return true;
-        });
-        int fluid = counters[0];
-        int terrain = counters[1];
-        int submerged = counters[2];
-        int occluded = fluid + submerged + terrain;
-        String reason = raycastFailed[0] > 0 ? "raycast-fail"
-                : (terrainSpace != null && terrainSpace.isPlot() ? "plot" : "none");
-        TerrainReport report = new TerrainReport(total, total - occluded, occluded,
-                fluid, terrain, submerged, raycastFailed[0], reason);
-        reportOcclusion(level, report);
-        firecontrolcompat$reportPerf(now);
-        if (reportThisSweep && (contested[0] > 0 || marchSolid[0] > 0 || total > 0)) {
-            FireControlCompat.LOGGER.info(
-                    "occlusion scope=radar: called=true total={} occluded={} visible={} march={}"
-                            + " marched-samples={} marched-solid={} budget={} space={}",
-                    total, occluded, total - occluded, contested[0], marchSamples[0], marchSolid[0],
-                    marchBudget[0], terrainSpace == null ? "-" : terrainSpace.id());
-        }
-        return report;
-    }
-
-    /** How many contacts of a reported sweep also print their own ray. */
-    private static final int PROBE_CONTACTS = 2;
-
-    /** Samples one sweep may spend on the block-marching cross-check, in total. */
-    private static final int MARCH_SAMPLE_BUDGET = 2400;
-
-    /** Blocks between two samples of the cross-check walk. */
-    private static final double MARCH_STEP = 1.5D;
-
-    /**
-     * The furthest a contact is judged at, in blocks.
-     *
-     * <p>Five hundred is the default floor: beyond it a ray is both the most expensive one the
-     * sweep can cast and the least meaningful one - the far edge of the drawn map, where a single
-     * unloaded chunk decides the answer. But the floor is raised to the radar's own range, because
-     * a contact the radar actually paints is a contact this screen has to judge: a mount watching
-     * eight hundred blocks would otherwise lose the screen over half its own picture, which is a
-     * worse fault than any amount of lag. So the invariant is</p>
-     *
-     * <pre>the screen never stops judging a contact that is inside the radar's own range</pre>
-     *
-     * <p>and what the limit really removes is the band the caller already tolerates - contacts
-     * past {@code range} but inside {@code range * 1.5}, which exist only because a contact may be
-     * reported in a frame this radar does not share. Those read as visible, which is the only
-     * direction this screen is allowed to be wrong in.</p>
-     */
-    private static final double SIGHT_EARLY_LIMIT = 512.0D;
-
-    /** The distance a radar's contacts stop being judged at; see {@link #SIGHT_EARLY_LIMIT}. */
-    private static double firecontrolcompat$sightLimit(double range) {
-        return Math.min(range * 1.5D, Math.max(SIGHT_EARLY_LIMIT, range));
-    }
-
-    /** Tick of the level passed in, or zero when the level has no clock yet. */
-    private static long firecontrolcompat$tick(Level level) {
-        try {
-            return level == null ? 0L : level.getGameTime();
-        } catch (Throwable ignored) {
-            return 0L;
-        }
-    }
-
-    /** Writes the five-second cost line when its window has closed, and nothing otherwise. */
-    private static void firecontrolcompat$reportPerf(long now) {
-        try {
-            String line = OcclusionPerf.reportIfDue(now);
-            if (line != null) {
-                FireControlCompat.LOGGER.info(line);
-            }
-        } catch (RuntimeException ignored) {
-            // A report is never worth a throw on the server thread.
-        }
-    }
-
-    // A radar asks "which level are my blocks in" once per contact and once per sweep, and the
-    // answer is the same for both: the level it stands on does not change between two reads. The
-    // two memos below are that answer, kept for a few ticks so a sweep with twenty contacts walks
-    // the Sable container once instead of forty times.
-
-    /** Level the root memo was taken for. */
-    private static Level rootMemoIn;
-
-    /** The root space of {@link #rootMemoIn}. */
-    private static SubLevelPositions.BlockSpace rootMemoOut;
-
-    /** Tick the root memo was taken at. */
-    private static long rootMemoAt;
-
-    /** How long the root memo is trusted, in ticks. */
-    private static final int ROOT_MEMO_TICKS = 20;
-
-    /** Level the dimension memo was taken for. */
-    private static Level dimensionMemoIn;
-
-    /** The dimension id of {@link #dimensionMemoIn}, pre-formatted. */
-    private static String dimensionMemoOut;
-
-    /** Tick the dimension memo was taken at. */
-    private static long dimensionMemoAt;
-
-    /** How long the dimension memo is trusted, in ticks. */
-    private static final int DIMENSION_MEMO_TICKS = 40;
-
-    /**
-     * The main level behind whatever level a caller holds, remembered for {@link #ROOT_MEMO_TICKS}.
-     *
-     * <p>Resolving it means a walk of the Sable container; a radar on a structure asks for it once
-     * per contact, so remembering it is the difference between one container walk a sweep and one
-     * per ray. The memo is keyed on the level instance, not the dimension, because two levels of
-     * one dimension are two different worlds as far as this is concerned.</p>
-     */
-    private static SubLevelPositions.BlockSpace firecontrolcompat$root(Level level, long now) {
-        if (rootMemoOut != null && rootMemoIn == level && now - rootMemoAt < ROOT_MEMO_TICKS) {
-            return rootMemoOut;
-        }
-        SubLevelPositions.BlockSpace root = SubLevelPositions.rootSpace(level);
-        rootMemoIn = level;
-        rootMemoOut = root;
-        rootMemoAt = now;
-        return root;
-    }
-
-    /**
-     * The dimension id of a level, remembered for {@link #DIMENSION_MEMO_TICKS}.
-     *
-     * <p>It is the cache key's first field, so it would otherwise be built - a resource location
-     * turned into a string - once per contact per tick, purely to be hashed.</p>
-     */
-    private static String firecontrolcompat$dimension(Level level) {
-        long now = firecontrolcompat$tick(level);
-        if (dimensionMemoOut != null && dimensionMemoIn == level
-                && now - dimensionMemoAt < DIMENSION_MEMO_TICKS) {
-            return dimensionMemoOut;
-        }
-        String id = "-";
-        try {
-            id = level == null ? "-" : level.dimension().location().toString();
-        } catch (Throwable ignored) {
-        }
-        dimensionMemoIn = level;
-        dimensionMemoOut = id;
-        dimensionMemoAt = now;
-        return id;
-    }
-
-    /**
-     * One contact's sight line, answered from the cache when the same line was cleared recently.
-     *
-     * <p>The cache only ever holds "clear" answers, so a hit here can only ever keep a contact that
-     * the last ray found visible. That is the whole safety argument: a stale entry costs a couple
-     * of ticks of latency on a target that has just slipped behind cover, and can never hide one
-     * the radar can actually see.</p>
-     *
-     * @return true when the answer came from the cache and no ray was cast
-     */
-    private static boolean firecontrolcompat$sightCached(
-            String dimension,
-            long now,
-            SubLevelPositions.BlockSpace space,
-            Vec3 origin,
-            Vec3 at,
-            AABB box,
-            int[] raycastFailed,
-            Sight out,
-            int[] marchBudget,
-            long[] marchSamples,
-            long[] marchSolid) {
-        if (origin == null || at == null) {
-            return false;
-        }
-        if (OcclusionCache.isClear(dimension, origin.x, origin.y, origin.z, at.x, at.y, at.z, now)) {
-            OcclusionPerf.skipCache();
-            return true;
-        }
-        int failuresBefore = raycastFailed == null ? 0 : raycastFailed[0];
-        firecontrolcompat$sight(space, origin, at, box, raycastFailed, out,
-                marchBudget, marchSamples, marchSolid);
-        // Only a ray that ran clean and found nothing is remembered: a ray that fell back on the
-        // sampled walk, or that could not run at all, says nothing about what is between the two
-        // points and must be asked again next tick.
-        if (out != null && out.reason == null
-                && (raycastFailed == null || raycastFailed[0] == failuresBefore)) {
-            OcclusionCache.rememberClear(dimension, origin.x, origin.y, origin.z, at.x, at.y, at.z, now);
-        }
-        return false;
-    }
-
-    /** The unconditional "the caller really ran" line, printed once per {@link #OCCLUSION_LOG_TICKS}
-     * ticks, and immediately when a sweep arrives with contacts to test.
-     */
-    private static boolean firecontrolcompat$enter(
-            Level level, SubLevelPositions.BlockSpace terrainSpace, Vec3 origin, double range, int total) {
-        long now = 0L;
-        try {
-            now = level.getGameTime();
-        } catch (Throwable ignored) {
-        }
-        boolean due = enterLogAt == 0L || now - enterLogAt >= OCCLUSION_LOG_TICKS;
-        if (!due) {
-            // One line every forty ticks per sweep, never one per sweep: a radar that has contacts
-            // sweeps every other tick, so "print whenever there is something" would write twenty
-            // lines a second on the server thread - the report would then be the lag.
-            return false;
-        }
-        enterLogAt = now;
-        String dimension = firecontrolcompat$dimension(level);
-        boolean chunk = false;
-        try {
-            chunk = terrainSpace != null && terrainSpace.level != null
-                    && terrainSpace.level.hasChunkAt(net.minecraft.core.BlockPos.containing(origin));
-        } catch (Throwable ignored) {
-        }
-        FireControlCompat.LOGGER.info(
-                "occlusion enter: total={} reason={} origin={} range={} level={} clip={} root={}"
-                        + " sublevel={} chunk={} mode={} space={}",
-                total, total <= 0 ? "no-contacts" : "sweep", origin, range, dimension,
-                terrainSpace == null ? "-" : terrainSpace.id(),
-                terrainSpace != null && !terrainSpace.isPlot(),
-                terrainSpace != null && terrainSpace.isPlot(), chunk,
-                firecontrolcompat$modeName(), terrainSpace == null ? "-" : terrainSpace.id());
-        return true;
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Which space the ray is cast in
-    // ---------------------------------------------------------------------------------------
-
-    /** {@code 0} before the first probe, then {@link #SPACE_ROOT} or {@link #SPACE_PLOT}. */
-    private static volatile int spaceMode;
-
-    /** The plot space the probe settled on, kept so a sweep never resolves it twice. */
-    private static volatile SubLevelPositions.BlockSpace spacePlot;
-
-    /** Tick of the last space probe. */
-    private static long spaceProbeAt;
-
-    /** Quietest gap between two space probes, in ticks. */
-    private static final int SPACE_PROBE_TICKS = 200;
-
-    private static final int SPACE_ROOT = 1;
-    private static final int SPACE_PLOT = 2;
-
-    private static String firecontrolcompat$modeName() {
-        return switch (spaceMode) {
-            case SPACE_PLOT -> "plot";
-            case SPACE_ROOT -> "root";
-            default -> "unknown";
-        };
-    }
-
-    /**
-     * Resolves the space this radar's line of sight must be cast in, and re-checks it every
-     * {@link #SPACE_PROBE_TICKS} ticks.
-     *
-     * <p>The choice is made by the known-answer probe in {@link #firecontrolcompat$probe}: a ray
-     * dropped from ninety-six blocks above the aerial has to meet the ground. On a Sable structure
-     * it does <b>not</b> meet anything in the main level - the structure's blocks, the deck under
-     * the radar and the ground it rides over are all stored in the plot's region millions of blocks
-     * away - so the main level answers "clear" down to bedrock, which is the {@code down=clear}
-     * that made every contact look visible. When that happens the screen switches itself to the
-     * plot's own space, and says so: {@code occlusion: mode=plot reason=root-blind}.</p>
-     */
-    private static SubLevelPositions.BlockSpace firecontrolcompat$space(Level level, Vec3 origin, long now) {
-        boolean due = spaceMode == 0 || spaceProbeAt == 0L || now - spaceProbeAt >= SPACE_PROBE_TICKS;
-        if (!due) {
-            if (spaceMode == SPACE_PLOT) {
-                SubLevelPositions.BlockSpace plot = spacePlot;
-                if (plot != null) {
-                    return plot;
-                }
-            }
-            return firecontrolcompat$root(level, now);
-        }
-        spaceProbeAt = now;
-        // Root and plot are resolved from one answer: both need to know which level the main world
-        // is, and asking the Sable container twice per sweep for the same number was pure waste.
-        SubLevelPositions.BlockSpace root = firecontrolcompat$root(level, now);
-        SubLevelPositions.BlockSpace plot = origin == null ? null
-                : SubLevelPositions.plotSpace(level, origin, root == null ? null : root.level);
-        Probe rootProbe = firecontrolcompat$probe(root, origin, "root");
-        Probe plotProbe = plot == null ? null : firecontrolcompat$probe(plot, origin, "plot");
-        boolean rootOk = rootProbe != null && rootProbe.healthy();
-        boolean plotOk = plotProbe != null && plotProbe.healthy();
-        int previous = spaceMode;
-        String reason;
-        SubLevelPositions.BlockSpace chosen;
-        if (rootOk) {
-            chosen = root;
-            spaceMode = SPACE_ROOT;
-            reason = plot == null ? "root-only" : "root-healthy";
-        } else if (plotOk) {
-            chosen = plot;
-            spaceMode = SPACE_PLOT;
-            reason = "root-blind";
-        } else if (plot != null) {
-            // Neither space sees anything: a genuinely empty sky, or a world that is not there for
-            // us at all. Keep the main level (the cheaper one) and say that it is blind.
-            chosen = root;
-            spaceMode = SPACE_ROOT;
-            reason = "both-blind";
-        } else {
-            chosen = root;
-            spaceMode = SPACE_ROOT;
-            reason = "root-blind-no-sublevel";
-        }
-        spacePlot = spaceMode == SPACE_PLOT ? plot : null;
-        terrainBlind = !(spaceMode == SPACE_PLOT ? plotOk : rootOk);
-        if (previous != 0 && previous != spaceMode) {
-            // Every remembered sight line was decided in the other space; none of them is a fact
-            // about the space in use now, so they are all retired together.
+         spacePlot = spaceMode == 2 ? var6 : null;
+         terrainBlind = spaceMode == 2 ? !var10 : !var9;
+         if (var11 != 0 && var11 != spaceMode) {
             OcclusionCache.invalidate();
-        }
-        FireControlCompat.LOGGER.info(
-                "occlusion: mode={} reason={} space={} root-down={} root-solid={} plot-down={}"
-                        + " plot-solid={} changed={}",
-                firecontrolcompat$modeName(), reason, chosen == null ? "-" : chosen.id(),
-                rootProbe == null ? "-" : rootProbe.down(), rootProbe == null ? 0 : rootProbe.solid(),
-                plotProbe == null ? "-" : plotProbe.down(), plotProbe == null ? 0 : plotProbe.solid(),
-                previous != 0 && previous != spaceMode);
-        return chosen;
-    }
+         }
 
-    /** What one known-answer probe saw. */
-    private record Probe(String space, String down, int solid, String method, String block, double hit) {
-        boolean healthy() {
-            // The ground is there for this space when the dropped ray met it, by either test.
-            return solid > 0 || !"clear".equals(down);
-        }
-    }
+         FireControlCompat.LOGGER
+            .info(
+               "occlusion: mode={} reason={} space={} root-down={} root-solid={} plot-down={} plot-solid={} changed={}",
+               new Object[]{
+                  firecontrolcompat$modeName(),
+                  var12,
+                  var13 == null ? "-" : var13.id(),
+                  var7 == null ? "-" : var7.down(),
+                  var7 == null ? 0 : var7.solid(),
+                  var8 == null ? "-" : var8.down(),
+                  var8 == null ? 0 : var8.solid(),
+                  var11 != 0 && var11 != spaceMode
+               }
+            );
+         return var13;
+      }
+   }
 
-    /**
-     * The hard-coded "through the mountain" test, run once per space.
-     *
-     * <p>A ray straight down from ninety-six blocks above the aerial has to meet the deck or the
-     * ground. Meeting nothing is not "the sky is clear", it is "this level does not hold the world
-     * this radar stands in", and it is printed as {@code down=clear blind=true} so the two can
-     * never be confused again.</p>
-     */
-    private static Probe firecontrolcompat$probe(
-            SubLevelPositions.BlockSpace space, Vec3 origin, String label) {
-        if (space == null || space.level == null || origin == null) {
+   private static CompatScanner.Probe firecontrolcompat$probe(BlockSpace var0, Vec3 var1, String var2) {
+      if (var0 != null && var0.level != null && var1 != null) {
+         try {
+            Vec3 var3 = var1.add(0.0, 96.0, 0.0);
+            Vec3 var4 = var1.add(0.0, -32.0, 0.0);
+            CompatScanner.Sight var5 = new CompatScanner.Sight();
+            int[] var6 = new int[]{600};
+            long[] var7 = new long[1];
+            long[] var8 = new long[1];
+            int[] var9 = new int[1];
+            firecontrolcompat$sight(var0, var3, var4, null, var9, var5, var6, var7, var8);
+            CompatScanner.Probe var10 = new CompatScanner.Probe(
+               var0.id(), var5.reason == null ? "clear" : var5.reason, (int)var8[0], var5.method, var5.block, var5.hit
+            );
+            FireControlCompat.LOGGER
+               .info(
+                  "occlusion selftest: space={} level={} from={} to={} span={} down={} solid={} method={} block={} at={} samples={} blind={}",
+                  new Object[]{
+                     var2,
+                     var0.id(),
+                     var3,
+                     var4,
+                     (int)Math.round(var3.distanceTo(var4)),
+                     var10.down(),
+                     var10.solid(),
+                     var10.method(),
+                     var10.block(),
+                     var10.hit() < 0.0 ? "-" : String.format(Locale.ROOT, "%.1f", var10.hit()),
+                     var7[0],
+                     !var10.healthy()
+                  }
+               );
+            return var10;
+         } catch (Throwable var11) {
+            FireControlCompat.LOGGER.info("occlusion selftest failed: space={} {}", var2, var11.toString());
             return null;
-        }
-        try {
-            Vec3 top = origin.add(0.0D, 96.0D, 0.0D);
-            Vec3 bottom = origin.add(0.0D, -32.0D, 0.0D);
-            Sight down = new Sight();
-            int[] budget = new int[]{600};
-            long[] samples = new long[1];
-            long[] solid = new long[1];
-            int[] failures = new int[1];
-            firecontrolcompat$sight(space, top, bottom, null, failures, down, budget, samples, solid);
-            Probe probe = new Probe(space.id(), down.reason == null ? "clear" : down.reason,
-                    (int) solid[0], down.method, down.block, down.hit);
-            FireControlCompat.LOGGER.info(
-                    "occlusion selftest: space={} level={} from={} to={} span={} down={} solid={}"
-                            + " method={} block={} at={} samples={} blind={}",
-                    label, space.id(), top, bottom, (int) Math.round(top.distanceTo(bottom)),
-                    probe.down(), probe.solid(), probe.method(), probe.block(),
-                    probe.hit() < 0.0D ? "-" : String.format(java.util.Locale.ROOT, "%.1f", probe.hit()),
-                    samples[0], !probe.healthy());
-            return probe;
-        } catch (Throwable failure) {
-            FireControlCompat.LOGGER.info("occlusion selftest failed: space={} {}", label, failure.toString());
+         }
+      } else {
+         return null;
+      }
+   }
+
+   private static void firecontrolcompat$reportRay(Level var0, Vec3 var1, Vec3 var2, double var3, CompatScanner.Sight var5) {
+      try {
+         double var6 = Math.sqrt(Math.max(0.0, var3));
+         FireControlCompat.LOGGER
+            .info(
+               "occlusion ray: from={} to={} span={} hit={} method={} block={} at={} verdict={} space={} span-ok={}",
+               new Object[]{
+                  var1,
+                  var2,
+                  String.format(Locale.ROOT, "%.1f", var6),
+                  var5.hit < 0.0 ? "miss" : String.format(Locale.ROOT, "%.1f", var5.hit),
+                  var5.method,
+                  var5.block,
+                  var5.hit < 0.0 ? "-" : String.format(Locale.ROOT, "%.1f", var5.hit),
+                  var5.reason == null ? "visible" : "occluded:" + var5.reason,
+                  var5.space,
+                  var6 < 1000000.0
+               }
+            );
+      } catch (Throwable var8) {
+      }
+   }
+
+   public static boolean overlooks(Level var0, Vec3 var1, double var2, Vec3 var4, AABB var5) {
+      if (var0 != null && var1 != null && var4 != null && OcclusionSwitch.enabled()) {
+         if (RadarTerrain.available()) {
+            try {
+               UUID var6 = RadarTerrain.syntheticId(var0, var4);
+               Boolean var7 = RadarTerrain.clearNow(var0, var1, var0, Set.of(), new Spot(var6, var4, var5, Set.of()));
+               if (var7 != null) {
+                  return !var7;
+               }
+            } catch (Throwable var16) {
+            }
+         }
+
+         double var17 = var2 * 1.5;
+         double var8 = var4.distanceToSqr(var1);
+         if (var8 > var17 * var17) {
+            return false;
+         } else {
+            double var10 = firecontrolcompat$sightLimit(var2);
+            if (var8 > var10 * var10) {
+               OcclusionPerf.skipRange();
+               return false;
+            } else {
+               long var12 = firecontrolcompat$tick(var0);
+               CompatScanner.Sight var14 = new CompatScanner.Sight();
+               boolean var15 = firecontrolcompat$sightCached(
+                  firecontrolcompat$dimension(var0),
+                  var12,
+                  firecontrolcompat$space(var0, var1, var12),
+                  var1,
+                  var4,
+                  var5,
+                  new int[1],
+                  var14,
+                  new int[]{2400},
+                  new long[1],
+                  new long[1]
+               );
+               firecontrolcompat$reportPerf(var12);
+               return !var15 && var14.reason != null;
+            }
+         }
+      } else {
+         return false;
+      }
+   }
+
+   @Deprecated
+   private static String blockedReason(String var0, long var1, BlockSpace var3, Vec3 var4, Vec3 var5, AABB var6, int[] var7) {
+      CompatScanner.Sight var8 = new CompatScanner.Sight();
+      firecontrolcompat$sightCached(var0, var1, var3, var4, var5, var6, var7, var8, new int[]{2400}, new long[1], new long[1]);
+      return var8.reason;
+   }
+
+   @Deprecated
+   private static void firecontrolcompat$sight(
+      BlockSpace var0, Vec3 var1, Vec3 var2, AABB var3, int[] var4, CompatScanner.Sight var5, int[] var6, long[] var7, long[] var8
+   ) {
+      long var9 = System.nanoTime();
+      boolean var11 = false;
+
+      try {
+         firecontrolcompat$sightOnce(var0, var1, var2, var3, var4, var5, var6, var7, var8);
+         var11 = var5 != null && var5.reason != null;
+      } finally {
+         OcclusionPerf.record(System.nanoTime() - var9, var11);
+      }
+   }
+
+   @Deprecated
+   private static void firecontrolcompat$sightOnce(
+      BlockSpace var0, Vec3 var1, Vec3 var2, AABB var3, int[] var4, CompatScanner.Sight var5, int[] var6, long[] var7, long[] var8
+   ) {
+      if (var0 != null && var0.level != null && var1 != null && var2 != null && var5 != null) {
+         var5.space = var0.name;
+         Vec3 var9 = var0.toLocal(var1);
+         Vec3 var10 = var0.toLocal(var2);
+         if (var9 != null && var10 != null) {
+            double var11 = var9.distanceTo(var10);
+            double var13 = var1.distanceTo(var2);
+            if (var11 > 1.0E-6 && Double.isFinite(var11)) {
+               try {
+                  BlockPos var15 = BlockPos.containing(var10);
+                  if (!var0.level.getFluidState(var15).isEmpty()) {
+                     var5.reason = "fluid";
+                     var5.method = "fluid";
+                     return;
+                  }
+
+                  if (var3 != null && submergedPart(var0.level, firecontrolcompat$localBox(var0, var3)) > 0.1) {
+                     var5.reason = "submerged";
+                     var5.method = "fluid";
+                     return;
+                  }
+               } catch (LinkageError | RuntimeException var31) {
+                  var4[0]++;
+               }
+
+               if (var11 > 256.0) {
+                  double var33 = firecontrolcompat$downsampledBlocked(var0.level, var9, var10, var11);
+                  if (var33 >= 0.0) {
+                     var5.reason = "terrain";
+                     var5.method = "downsample";
+                     var5.hit = var11 > 1.0E-9 ? var33 * (var13 / var11) : var33;
+                     var5.block = "downsample";
+                  }
+               } else {
+                  boolean var32 = false;
+
+                  try {
+                     long var16 = PerfProbe.OCCLUSION_CLIP.begin();
+
+                     BlockHitResult var18;
+                     try {
+                        var18 = SubLevelPositions.clipIn(var0.level, var9, var10);
+                     } finally {
+                        PerfProbe.OCCLUSION_CLIP.record(var16);
+                     }
+
+                     if (var18 != null && var18.getType() == Type.BLOCK) {
+                        double var19 = var18.getLocation().distanceTo(var9);
+                        var5.method = "clip";
+                        var5.hit = var11 > 1.0E-9 ? var19 * (var13 / var11) : var19;
+
+                        try {
+                           var5.block = String.valueOf(BuiltInRegistries.BLOCK.getKey(var0.level.getBlockState(var18.getBlockPos()).getBlock()));
+                        } catch (RuntimeException var28) {
+                           var5.block = "?";
+                        }
+
+                        if (var19 >= 2.5 && var19 < var11 - 2.0) {
+                           var5.reason = "terrain";
+                           return;
+                        }
+
+                        var32 = var19 >= 2.5;
+                     }
+                  } catch (LinkageError | RuntimeException var30) {
+                     var4[0]++;
+                  }
+
+                  if (!var32) {
+                     try {
+                        double var34 = firecontrolcompat$march(var0.level, var9, var10, var6, var7);
+                        if (var34 >= 0.0 && var34 * var11 < var11 - 2.0) {
+                           if (var8 != null) {
+                              var8[0]++;
+                           }
+
+                           var5.reason = "terrain";
+                           var5.method = "march";
+                           var5.hit = var34 * var13;
+                           var5.block = "march";
+                        }
+                     } catch (LinkageError | RuntimeException var27) {
+                        var4[0]++;
+                     }
+                  }
+               }
+            }
+         }
+      }
+   }
+
+   private static AABB firecontrolcompat$localBox(BlockSpace var0, AABB var1) {
+      if (var0 != null && var0.isPlot() && var1 != null) {
+         try {
+            Vec3 var2 = var1.getCenter();
+            Vec3 var3 = var0.toLocal(var2);
+            return var3 != null && Double.isFinite(var3.x) ? var1.move(var3.x - var2.x, var3.y - var2.y, var3.z - var2.z) : var1;
+         } catch (RuntimeException var4) {
+            return var1;
+         }
+      } else {
+         return var1;
+      }
+   }
+
+   @Deprecated
+   private static double firecontrolcompat$march(Level var0, Vec3 var1, Vec3 var2, int[] var3, long[] var4) {
+      if (var0 != null && var1 != null && var2 != null && var3 != null && var3[0] > 0) {
+         double var5 = var1.distanceTo(var2);
+         if (!(var5 > 2.0)) {
+            return -1.0;
+         } else {
+            int var7 = (int)Math.ceil(var5 / firecontrolcompat$marchStep(var5));
+            int var8 = var5 <= 96.0 ? 1200 : 384;
+            int var9 = Math.min(Math.min(var7, var8), var3[0]);
+            if (var9 <= 2) {
+               return -1.0;
+            } else {
+               var3[0] -= var9;
+               MutableBlockPos var10 = new MutableBlockPos();
+
+               for (int var11 = 1; var11 < var9; var11++) {
+                  double var12 = (double)var11 / var9;
+                  double var14 = var5 * var12;
+                  if (var14 > var5 - 2.0) {
+                     return -1.0;
+                  }
+
+                  Vec3 var16 = var1.lerp(var2, var12);
+                  var10.set(var16.x, var16.y, var16.z);
+                  if (var4 != null) {
+                     var4[0]++;
+                  }
+
+                  BlockState var17;
+                  try {
+                     var17 = var0.getBlockState(var10);
+                  } catch (RuntimeException var19) {
+                     return -1.0;
+                  }
+
+                  if (!var17.isAir() && var17.getFluidState().isEmpty()) {
+                     try {
+                        if (var17.getCollisionShape(var0, var10).isEmpty()) {
+                           continue;
+                        }
+                     } catch (RuntimeException var20) {
+                        continue;
+                     }
+
+                     if (!(var14 < 2.5)) {
+                        return var12;
+                     }
+                  }
+               }
+
+               return -1.0;
+            }
+         }
+      } else {
+         return -1.0;
+      }
+   }
+
+   private static double firecontrolcompat$marchStep(double var0) {
+      if (!(var0 > 0.0) || !Double.isFinite(var0)) {
+         return 1.5;
+      } else if (var0 <= 24.0) {
+         return 1.0;
+      } else if (var0 <= 96.0) {
+         return 1.5;
+      } else {
+         return var0 <= 256.0 ? 3.0 : 6.0;
+      }
+   }
+
+   public static CompatScanner.TerrainReport stripTerrainBlockedDisplay(Level var0, Vec3 var1, double var2, List<Contact> var4) {
+      return stripTerrainBlockedDisplay(var0, var1, var2, var4, Set.of(), var0);
+   }
+
+   public static CompatScanner.TerrainReport stripTerrainBlockedDisplay(Level var0, Vec3 var1, double var2, List<Contact> var4, Set<UUID> var5, Object var6) {
+      if (var0 == null || var1 == null || var4 == null || var4.isEmpty()) {
+         return new CompatScanner.TerrainReport(var4 == null ? 0 : var4.size(), 0, 0, 0, 0, 0, 0, "disabled");
+      } else if (!OcclusionSwitch.enabled()) {
+         firecontrolcompat$logSkipOff("display", var0);
+         return new CompatScanner.TerrainReport(var4.size(), var4.size(), 0, 0, 0, 0, 0, "disabled");
+      } else {
+         CompatScanner.TerrainReport var7 = firecontrolcompat$stripUpstream(
+            "display",
+            var0,
+            var1,
+            var2,
+            var4,
+            var0x -> var0x == null ? null : new Spot(var0x.key() == null ? null : var0x.key().id(), var0x.center(), var0x.bounds(), var0x.members()),
+            var5,
+            var6
+         );
+         if (var7 != null) {
+            return var7;
+         } else {
+            long var8 = firecontrolcompat$tick(var0);
+            String var10 = firecontrolcompat$dimension(var0);
+            OcclusionPerf.beginSweep();
+            BlockSpace var11 = firecontrolcompat$space(var0, var1, var8);
+            double var12 = var2 * 1.5 * var2 * 1.5;
+            double var14 = firecontrolcompat$sightLimit(var2);
+            double var16 = var14 * var14;
+            int var18 = var4.size();
+            int[] var19 = new int[1];
+            var4.removeIf(var10x -> {
+               Vec3 var11x = var10x == null ? null : var10x.center();
+               if (var11x == null) {
+                  return false;
+               } else {
+                  double var12x = var11x.distanceToSqr(var1);
+                  if (var12x > var12) {
+                     return false;
+                  } else if (var12x > var16) {
+                     OcclusionPerf.skipRange();
+                     return false;
+                  } else {
+                     return blockedReason(var10, var8, var11, var1, var11x, var10x.bounds(), var19) != null;
+                  }
+               }
+            });
+            int var20 = Math.max(0, var18 - var4.size());
+            CompatScanner.TerrainReport var21 = new CompatScanner.TerrainReport(
+               var18, var18 - var20, var20, 0, var20, 0, var19[0], var19[0] > 0 ? "raycast-fail" : (var11 != null && var11.isPlot() ? "plot" : "none")
+            );
+            reportOcclusion(var0, var21);
+            firecontrolcompat$reportPerf(var8);
+            return var21;
+         }
+      }
+   }
+
+   private static <T> CompatScanner.TerrainReport firecontrolcompat$stripUpstream(
+      String var0, Level var1, Vec3 var2, double var3, List<T> var5, Function<T, Spot> var6, Set<UUID> var7, Object var8
+   ) {
+      if (!RadarTerrain.available()) {
+         return null;
+      } else {
+         double var9 = var3 * 1.5;
+         double var11 = var9 * var9;
+         ArrayList var13 = new ArrayList(var5.size());
+
+         for (Object var15 : var5) {
+            Spot var16;
+            try {
+               var16 = var6.apply((T)var15);
+            } catch (Throwable var20) {
+               continue;
+            }
+
+            if (var16 != null && var16.id() != null && var16.center() != null && !(var16.center().distanceToSqr(var2) > var11)) {
+               var13.add(var16);
+            }
+         }
+
+         Verdict var21;
+         try {
+            var21 = RadarTerrain.inspect(var1, var2, var8, var7, var13);
+         } catch (Throwable var19) {
             return null;
-        }
-    }
+         }
 
-    /** One candidate ray, as evidence: where it went, what it met, and what was decided. */
-    private static void firecontrolcompat$reportRay(Level level, Vec3 origin, Vec3 at,
-            double distanceSqr, Sight sight) {
-        try {
-            double span = Math.sqrt(Math.max(0.0D, distanceSqr));
-            FireControlCompat.LOGGER.info(
-                    "occlusion ray: from={} to={} span={} hit={} method={} block={} at={}"
-                            + " verdict={} space={} span-ok={}",
-                    origin, at, String.format(java.util.Locale.ROOT, "%.1f", span),
-                    sight.hit < 0.0D ? "miss" : String.format(java.util.Locale.ROOT, "%.1f", sight.hit),
-                    sight.method, sight.block,
-                    sight.hit < 0.0D ? "-" : String.format(java.util.Locale.ROOT, "%.1f", sight.hit),
-                    sight.reason == null ? "visible" : "occluded:" + sight.reason,
-                    sight.space,
-                    span < 1.0E6D);
-        } catch (Throwable ignored) {
-            // evidence is never worth a throw on the server thread
-        }
-    }
+         if (var21 == null) {
+            return null;
+         } else {
+            int var22 = var5.size();
+            Set var23 = var21.hidden();
+            if (!var23.isEmpty()) {
+               var5.removeIf(var2x -> {
+                  try {
+                     Spot var3x = (Spot)var6.apply(var2x);
+                     return var3x != null && var3x.id() != null && var23.contains(var3x.id());
+                  } catch (Throwable var4) {
+                     return false;
+                  }
+               });
+            }
 
-    /**
-     * Whether the ground (or water) stops this radar from seeing one point.
-     *
-     * <p>Used by the overhead append, which adds its candidates one at a time after the list-wide
-     * strip has already run; testing the whole list a second time for the sake of a handful of
-     * contacts would double the cost of every sweep.</p>
-     */
-    public static boolean overlooks(Level level, Vec3 origin, double range, Vec3 at, AABB box) {
-        if (level == null || origin == null || at == null || !OcclusionSwitch.enabled()) {
+            int var17 = var22 - var5.size();
+            CompatScanner.TerrainReport var18 = new CompatScanner.TerrainReport(var22, var5.size(), var17, 0, var17, 0, 0, "upstream");
+            reportOcclusion(var1, var18);
+            firecontrolcompat$logUpstream(var0, var1, var21, var17, var3);
+            return var18;
+         }
+      }
+   }
+
+   private static Set<UUID> firecontrolcompat$own(StabilizerControllerBlockEntity var0) {
+      try {
+         Set var1 = var0 == null ? null : var0.getOwnControlledSubLevelIds();
+         return var1 == null ? Set.of() : var1;
+      } catch (Throwable var2) {
+         return Set.of();
+      }
+   }
+
+   private static Set<UUID> firecontrolcompat$own(ConnectedDisplayBlockEntity var0) {
+      try {
+         Set var1 = var0 == null ? null : var0.getOwnStructureIdsForIff();
+         return var1 == null ? Set.of() : var1;
+      } catch (Throwable var2) {
+         return Set.of();
+      }
+   }
+
+   private static void firecontrolcompat$logUpstream(String var0, Level var1, Verdict var2, int var3, double var4) {
+      long var6 = firecontrolcompat$tick(var1);
+      if (var3 > 0 || upstreamLogAt == 0L || var6 - upstreamLogAt >= 40L) {
+         upstreamLogAt = var6;
+         FireControlCompat.LOGGER
+            .info(
+               "occlusion: engine=upstream scope={} judged={} visible={} pending={} hidden={} own={} range={}",
+               new Object[]{var0, var2.total(), var2.visible(), var2.pending(), var3, var2.own(), var4}
+            );
+      }
+   }
+
+   private static void firecontrolcompat$logSkipOff(String var0, Level var1) {
+      long var2 = firecontrolcompat$tick(var1);
+      if ("display".equals(var0)) {
+         if (skipOffLogAtDisplay != 0L && var2 - skipOffLogAtDisplay < 40L) {
+            return;
+         }
+
+         skipOffLogAtDisplay = var2;
+      } else {
+         if (skipOffLogAtController != 0L && var2 - skipOffLogAtController < 40L) {
+            return;
+         }
+
+         skipOffLogAtController = var2;
+      }
+
+      FireControlCompat.LOGGER.info("occlusion: skip-off scope={} judged=0 reads=0", var0);
+   }
+
+   private static void reportOcclusion(Level var0, CompatScanner.TerrainReport var1) {
+      long var2 = 0L;
+
+      try {
+         var2 = var0 == null ? 0L : var0.getGameTime();
+      } catch (Throwable var5) {
+      }
+
+      boolean var4 = var1.occluded() > 0 || "raycast-fail".equals(var1.reason());
+      if (var4 || occlusionLogAt == 0L || var2 - occlusionLogAt >= 40L) {
+         occlusionLogAt = var2;
+         FireControlCompat.LOGGER
+            .info(
+               "occlusion: total={} visible={} occluded={} fluid={} terrain={} submerged={} raycastfail={} reason={} blind={} mode={}",
+               new Object[]{
+                  var1.total(),
+                  var1.visible(),
+                  var1.occluded(),
+                  var1.fluid(),
+                  var1.terrain(),
+                  var1.submerged(),
+                  var1.raycastFailures(),
+                  var1.reason(),
+                  terrainBlind,
+                  firecontrolcompat$modeName()
+               }
+            );
+      }
+   }
+
+   public static void appendOverheadContacts(StabilizerControllerBlockEntity var0, List<RadarContact> var1) {
+      Level var2 = var0.getLevel();
+      if (var2 != null && !var0.isAircraftRadarMode()) {
+         Vec3 var3 = var0.getRadarOrigin();
+         if (var3 != null) {
+            double var4 = var0.getRadarRange();
+            double var6 = var0.getRadarElevation();
+            HashSet var8 = new HashSet();
+
+            for (RadarContact var10 : var1) {
+               var8.add(var10.subLevelId());
+            }
+
+            HashSet var16 = new HashSet();
+            int var17 = 0;
+            int var11 = 0;
+
+            for (Entity var13 : firecontrolcompat$candidates(var2, var0, var3, var4)) {
+               if (var16.add(var13.getUUID()) && !var8.contains(var13.getUUID()) && !isOwnFireControlOrdnance(var13) && isOrdnance(var13)) {
+                  Vec3 var14 = MianbaoMissileCompat.getWorldPosition(var13);
+                  AABB var15 = var13.getBoundingBox();
+                  if (var14 != null
+                     && var15 != null
+                     && !(var14.distanceTo(var3) > var4)
+                     && !outsideCruiseStealth(var14, var3, var13)
+                     && !elevationWindowHolds(var0, var3, var15)) {
+                     var17++;
+                     if (overlooks(var2, var3, var4, var14, var15)) {
+                        var11++;
+                     } else {
+                        var1.add(new RadarContact(var13.getUUID(), var14, MianbaoMissileCompat.getWorldVelocity(var13), var15, Set.of(), true));
+                     }
+                  }
+               }
+            }
+
+            if (var17 > 0) {
+               FireControlCompat.LOGGER
+                  .info("occlusion: scope=overhead total={} visible={} occluded={} reason={}", new Object[]{var17, var17 - var11, var11, "none"});
+            }
+         }
+      }
+   }
+
+   private static boolean isOrdnance(Entity var0) {
+      if (var0 == null) {
+         return false;
+      } else {
+         try {
+            return TargetClassifier.isCompatMissile(var0)
+               || MianbaoAirDefenseCompat.isMissile(var0)
+               || MianbaoMissileCompat.isGuidedMissile(var0)
+               || MianbaoCruiseMissileCompat.isRadarMissile(var0)
+               || MianbaoAircraftCompat.isAirToGroundMissile(var0);
+         } catch (Throwable var2) {
             return false;
-        }
-        double loose = range * 1.5D;
-        double distanceSqr = at.distanceToSqr(origin);
-        if (distanceSqr > loose * loose) {
+         }
+      }
+   }
+
+   private static double lowestElevationDegrees(Vec3 var0, AABB var1) {
+      double var2 = Math.max(var1.minX, Math.min(var1.maxX, var0.x));
+      double var4 = Math.max(var1.minZ, Math.min(var1.maxZ, var0.z));
+      double var6 = Math.sqrt((var2 - var0.x) * (var2 - var0.x) + (var4 - var0.z) * (var4 - var0.z));
+      double var8 = 0.0;
+
+      for (double var13 : new double[]{var1.minX, var1.maxX}) {
+         for (double var18 : new double[]{var1.minZ, var1.maxZ}) {
+            var8 = Math.max(var8, Math.sqrt((var13 - var0.x) * (var13 - var0.x) + (var18 - var0.z) * (var18 - var0.z)));
+         }
+      }
+
+      double var20 = var1.minY - var0.y;
+      return Math.toDegrees(Math.atan2(var20, Math.max(1.0E-6, var20 <= 0.0 ? var6 : var8)));
+   }
+
+   private static boolean isOwnFireControlOrdnance(Entity var0) {
+      boolean var1 = var0.getPersistentData().getBoolean("CreateFireControlDisplayGuided")
+         || var0.getPersistentData().getBoolean("CreateFireControlAaGuided")
+         || var0.getPersistentData().getBoolean("CreateFireControlIntercepted");
+      return !var1 ? false : !TargetClassifier.isHeavyAaMissile(var0);
+   }
+
+   private static List<Entity> firecontrolcompat$candidates(Level var0, StabilizerControllerBlockEntity var1, Vec3 var2, double var3) {
+      long var5 = var0.getGameTime();
+      CompatScanner.CachedScan var7 = SCAN_CACHE.get(var1);
+      ArrayList var8 = new ArrayList();
+      if (var7 != null && var5 - var7.tick() < 4L) {
+         for (Entity var10 : var7.candidates()) {
+            if (var10.isAlive() && !var10.isRemoved()) {
+               var8.add(var10);
+            }
+         }
+
+         return var8;
+      } else {
+         HashSet var9 = new HashSet();
+         scanEntities(var0, var2, var3, var2x -> {
+            if (!isOwnFireControlOrdnance(var2x) && !var9.contains(var2x.getUUID())) {
+               if (isOrdnance(var2x)) {
+                  var9.add(var2x.getUUID());
+                  var8.add(var2x);
+               }
+            }
+         });
+         SCAN_CACHE.put(var1, new CompatScanner.CachedScan(var5, List.copyOf(var8)));
+         return var8;
+      }
+   }
+
+   private static void scanEntities(Level var0, Vec3 var1, double var2, CompatScanner.EntityConsumer var4) {
+      AABB var5 = new AABB(var1, var1).inflate(var2);
+      Level var6 = rootLevel(var0);
+      if (var6 != null && var6 != var0) {
+         for (Entity var8 : var6.getEntitiesOfClass(Entity.class, var5, var0x -> var0x.isAlive() && !var0x.isRemoved())) {
+            var4.accept(var8);
+         }
+      }
+
+      for (Entity var10 : var0.getEntitiesOfClass(Entity.class, var5, var0x -> var0x.isAlive() && !var0x.isRemoved())) {
+         var4.accept(var10);
+      }
+   }
+
+   private static Level rootLevel(Level var0) {
+      try {
+         return SubLevelContainer.getContainer(var0).getLevel();
+      } catch (Throwable var2) {
+         return var0;
+      }
+   }
+
+   private static boolean inRadarVolume(StabilizerControllerBlockEntity var0, boolean var1, Vec3 var2, Vec3 var3, AABB var4, double var5) {
+      if (var3.distanceToSqr(var2) > var5 * var5) {
+         return false;
+      } else if (var1) {
+         Vec3 var25 = var0.getAircraftRadarForward();
+         Vec3 var8 = var0.getAircraftRadarUp();
+         Vec3 var26 = var25.cross(var8).normalize();
+         Vec3 var10 = var25.subtract(var8.scale(var25.dot(var8))).normalize();
+         Vec3 var27 = var3.subtract(var2);
+         double var12 = var27.dot(var10);
+         if (var12 <= 0.0) {
             return false;
-        }
-        double early = firecontrolcompat$sightLimit(range);
-        if (distanceSqr > early * early) {
-            OcclusionPerf.skipRange();
-            return false;
-        }
-        long now = firecontrolcompat$tick(level);
-        Sight sight = new Sight();
-        boolean fromCache = firecontrolcompat$sightCached(
-                firecontrolcompat$dimension(level), now, firecontrolcompat$space(level, origin, now),
-                origin, at, box, new int[1], sight,
-                new int[]{MARCH_SAMPLE_BUDGET}, new long[1], new long[1]);
-        firecontrolcompat$reportPerf(now);
-        return !fromCache && sight.reason != null;
-    }
+         } else {
+            double var14 = Math.toDegrees(Math.atan2(var27.dot(var26), var12));
+            double var28 = Math.toDegrees(Math.atan2(var27.dot(var8), Math.sqrt(var12 * var12 + Math.pow(var27.dot(var26), 2.0))));
+            AircraftRadarAngles var29 = var0.getAircraftRadarSettingsAngles();
+            double var19 = var29 == null ? 180.0 : var29.maxAzimuth();
+            double var30 = var29 == null ? 180.0 : var29.maxElevation();
+            return Math.abs(var14) <= var19 * 0.5 && Math.abs(var28) <= var30 * 0.5;
+         }
+      } else {
+         double var7 = Math.max(var4.minX, Math.min(var4.maxX, var2.x));
+         double var9 = Math.max(var4.minZ, Math.min(var4.maxZ, var2.z));
+         double var11 = Math.sqrt((var7 - var2.x) * (var7 - var2.x) + (var9 - var2.z) * (var9 - var2.z));
+         double var13 = 0.0;
 
-    /**
-     * What one line of sight came back with.
-     *
-     * <p>{@code reason} is {@code null} when the radar can see the contact. {@code method} says
-     * which test produced the verdict, because the two can disagree: the block clip is exact but
-     * silently answers "nothing" for a level or a coordinate space that does not hold the world,
-     * while the sampled walk is coarse but reads the blocks directly. When the clip finds nothing
-     * and the walk does, the walk wins - a coarse "there is rock in the way" is the right answer,
-     * a confident "the way is clear" from a blind clip is not.</p>
-     */
-    private static final class Sight {
-        String reason;
-        String method = "-";
-        double hit = -1.0D;
-        String block = "-";
-        String space = "-";
-    }
+         for (double var18 : new double[]{var4.minX, var4.maxX}) {
+            for (double var23 : new double[]{var4.minZ, var4.maxZ}) {
+               var13 = Math.max(var13, Math.sqrt((var18 - var2.x) * (var18 - var2.x) + (var23 - var2.z) * (var23 - var2.z)));
+            }
+         }
 
-    /**
-     * The reason one contact is invisible, or {@code null} when it is visible.
-     *
-     * <p>Every test happens in {@code space}: the origin, the contact centre and the blocks between
-     * them all have to be in one coordinate space, and that space is the one whose blocks hold the
-     * world this radar stands in.</p>
-     */
-    private static String blockedReason(
-            String dimension, long now, SubLevelPositions.BlockSpace space, Vec3 origin, Vec3 at,
-            AABB box, int[] raycastFailed) {
-        Sight sight = new Sight();
-        firecontrolcompat$sightCached(dimension, now, space, origin, at, box, raycastFailed, sight,
-                new int[]{MARCH_SAMPLE_BUDGET}, new long[1], new long[1]);
-        return sight.reason;
-    }
+         return elevationWindowHolds(var0, var2, var4, var11, var13);
+      }
+   }
 
-    /**
-     * The line-of-sight test, timed.
-     *
-     * <p>One call is one ray - the clip, the fallback walk and the fluid tests of one contact -
-     * so wrapping it here is what makes {@code calls=} and {@code avg-us=} in the perf line mean
-     * something a report can quote. The wrapper cannot change the verdict: the body fills the same
-     * {@link Sight} it always did, and the only thing this adds is the stamp around it.</p>
-     */
-    private static void firecontrolcompat$sight(
-            SubLevelPositions.BlockSpace space,
-            Vec3 origin,
-            Vec3 at,
-            AABB box,
-            int[] raycastFailed,
-            Sight out,
-            int[] marchBudget,
-            long[] marchSamples,
-            long[] marchSolid) {
-        long started = System.nanoTime();
-        boolean blocked = false;
-        try {
-            firecontrolcompat$sightOnce(space, origin, at, box, raycastFailed, out,
-                    marchBudget, marchSamples, marchSolid);
-            blocked = out != null && out.reason != null;
-        } finally {
-            OcclusionPerf.record(System.nanoTime() - started, blocked);
-        }
-    }
+   private static boolean elevationWindowHolds(StabilizerControllerBlockEntity var0, Vec3 var1, AABB var2) {
+      double var3 = Math.max(var2.minX, Math.min(var2.maxX, var1.x));
+      double var5 = Math.max(var2.minZ, Math.min(var2.maxZ, var1.z));
+      double var7 = Math.sqrt((var3 - var1.x) * (var3 - var1.x) + (var5 - var1.z) * (var5 - var1.z));
+      double var9 = 0.0;
 
-    /**
-     * The line-of-sight test: liquid at the contact, a hull awash past its deck, ground in between.
-     *
-     * <p>{@code origin} and {@code at} arrive in world coordinates and are re-expressed in
-     * {@code space} first; the clip then runs on that level with {@code sable$doNotProject} set, so
-     * the hit comes back in the same coordinates the ray was given in and the distance measured
-     * against it means something. A hit closer than {@link #NEAR_SKIP} is the radar's own mount and
-     * is stepped over, not counted as cover.</p>
-     */
-    private static void firecontrolcompat$sightOnce(
-            SubLevelPositions.BlockSpace space,
-            Vec3 origin,
-            Vec3 at,
-            AABB box,
-            int[] raycastFailed,
-            Sight out,
-            int[] marchBudget,
-            long[] marchSamples,
-            long[] marchSolid) {
-        if (space == null || space.level == null || origin == null || at == null || out == null) {
-            return;
-        }
-        out.space = space.name;
-        Vec3 from = space.toLocal(origin);
-        Vec3 to = space.toLocal(at);
-        if (from == null || to == null) {
-            return;
-        }
-        double span = from.distanceTo(to);
-        double worldSpan = origin.distanceTo(at);
-        if (!(span > 1.0E-6D) || !Double.isFinite(span)) {
-            return;
-        }
-        try {
-            net.minecraft.core.BlockPos inside = net.minecraft.core.BlockPos.containing(to);
-            if (!space.level.getFluidState(inside).isEmpty()) {
-                out.reason = "fluid";
-                out.method = "fluid";
-                return;
-            }
-            // Half under the surface counts as under it: a hull awash to the deck is not a radar
-            // target either, and testing only the centre missed exactly that case.
-            if (box != null && submergedPart(space.level, firecontrolcompat$localBox(space, box)) > 0.10D) {
-                out.reason = "submerged";
-                out.method = "fluid";
-                return;
-            }
-        } catch (RuntimeException | LinkageError failure) {
-            raycastFailed[0]++;
-        }
-        boolean clipSawSomething = false;
-        try {
-            net.minecraft.world.phys.BlockHitResult hit = SubLevelPositions.clipIn(space.level, from, to);
-            if (hit != null && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
-                // Same space as the ray: this is the distance the user asked for, not a coordinate
-                // magnitude. A raw level.clip on a structure answers in the plot's stored space and
-                // this number then reads twenty million, which is what made every contact visible.
-                double distance = hit.getLocation().distanceTo(from);
-                out.method = "clip";
-                out.hit = span > 1.0E-9D ? distance * (worldSpan / span) : distance;
-                try {
-                    out.block = String.valueOf(net.minecraft.core.registries.BuiltInRegistries.BLOCK
-                            .getKey(space.level.getBlockState(hit.getBlockPos()).getBlock()));
-                } catch (RuntimeException ignored) {
-                    out.block = "?";
-                }
-                if (distance >= NEAR_SKIP && distance < span - 2.0D) {
-                    out.reason = "terrain";
-                    return;
-                }
-                // A hit inside NEAR_SKIP is the aerial's own mount, and a hit at the far end is the
-                // contact itself. Neither is cover, so the walk below still gets its say.
-                clipSawSomething = distance >= NEAR_SKIP;
-            }
-        } catch (RuntimeException | LinkageError failure) {
-            // A clip that cannot run must not silently read as "visible everywhere" without saying
-            // so - that was half of the "the occlusion is dead" report. Counted, and named in the
-            // report line as reason=raycast-fail.
-            raycastFailed[0]++;
-        }
-        if (clipSawSomething) {
-            return;
-        }
-        // The clip answered "nothing in the way". Before that is believed, walk the blocks: a clip
-        // that never touches the world (wrong level, a stored-coordinate space, an unloaded region)
-        // answers exactly the same thing, and that is the failure this filter kept hiding behind.
-        try {
-            double fraction = firecontrolcompat$march(space.level, from, to, marchBudget, marchSamples);
-            if (fraction >= 0.0D && fraction * span < span - 2.0D) {
-                if (marchSolid != null) {
-                    marchSolid[0]++;
-                }
-                out.reason = "terrain";
-                out.method = "march";
-                out.hit = fraction * worldSpan;
-                out.block = "march";
-            }
-        } catch (RuntimeException | LinkageError failure) {
-            raycastFailed[0]++;
-        }
-    }
+      for (double var14 : new double[]{var2.minX, var2.maxX}) {
+         for (double var19 : new double[]{var2.minZ, var2.maxZ}) {
+            var9 = Math.max(var9, Math.sqrt((var14 - var1.x) * (var14 - var1.x) + (var19 - var1.z) * (var19 - var1.z)));
+         }
+      }
 
-    /** A world box expressed in the space's own coordinates (translation only). */
-    private static AABB firecontrolcompat$localBox(SubLevelPositions.BlockSpace space, AABB box) {
-        if (space == null || !space.isPlot() || box == null) {
-            return box;
-        }
-        try {
-            Vec3 center = box.getCenter();
-            Vec3 local = space.toLocal(center);
-            if (local == null || !Double.isFinite(local.x)) {
-                return box;
-            }
-            return box.move(local.x - center.x, local.y - center.y, local.z - center.z);
-        } catch (RuntimeException failure) {
-            return box;
-        }
-    }
+      return elevationWindowHolds(var0, var1, var2, var7, var9);
+   }
 
-    /** The aerial's own mount, mount bolts and mast: closer than this is not cover. */
-    private static final double NEAR_SKIP = 2.5D;
+   private static boolean elevationWindowHolds(StabilizerControllerBlockEntity var0, Vec3 var1, AABB var2, double var3, double var5) {
+      double var7 = var2.minY - var1.y;
+      double var9 = var2.maxY - var1.y;
+      double var11 = Math.toDegrees(Math.atan2(var7, Math.max(1.0E-6, var7 <= 0.0 ? var3 : var5)));
+      double var13 = Math.toDegrees(Math.atan2(var9, Math.max(1.0E-6, var9 >= 0.0 ? var3 : var5)));
+      return var13 >= -var0.getRadarDepression() && var11 <= var0.getRadarElevation();
+   }
 
-    /**
-     * Walks the line of sight in {@link #MARCH_STEP} block steps and answers where the first solid
-     * block is as a fraction of the ray, or {@code -1} when the walk reaches the contact.
-     *
-     * <p>Sampling is deliberately coarse (a one-block wall can slip between two samples) and
-     * deliberately capped: it exists to catch a clip that is blind, not to replace it. The budget
-     * is shared by a whole sweep, so a radar with twenty contacts cannot turn one tick into
-     * thousands of block reads.</p>
-     */
-    private static double firecontrolcompat$march(
-            Level level, Vec3 from, Vec3 to, int[] budget, long[] samplesOut) {
-        if (level == null || from == null || to == null || budget == null || budget[0] <= 0) {
-            return -1.0D;
-        }
-        double span = from.distanceTo(to);
-        if (!(span > 2.0D)) {
-            return -1.0D;
-        }
-        int wanted = (int) Math.ceil(span / firecontrolcompat$marchStep(span));
-        // The far cap is lower than the near one on purpose: the walk is a cross-check on a clip
-        // that answered "nothing", and the longer the ray the less a single extra sample buys. A
-        // coarser walk can only miss cover, never invent it, so the direction this trades in is the
-        // one the screen is allowed to be wrong in.
-        int cap = span <= 96.0D ? 1200 : 384;
-        int samples = Math.min(Math.min(wanted, cap), budget[0]);
-        if (samples <= 2) {
-            return -1.0D;
-        }
-        budget[0] -= samples;
-        net.minecraft.core.BlockPos.MutableBlockPos pos = new net.minecraft.core.BlockPos.MutableBlockPos();
-        for (int i = 1; i < samples; i++) {
-            double fraction = (double) i / (double) samples;
-            double along = span * fraction;
-            if (along > span - 2.0D) {
-                return -1.0D;
-            }
-            Vec3 at = from.lerp(to, fraction);
-            pos.set(at.x, at.y, at.z);
-            if (samplesOut != null) {
-                samplesOut[0]++;
-            }
-            net.minecraft.world.level.block.state.BlockState state;
-            try {
-                state = level.getBlockState(pos);
-            } catch (RuntimeException failure) {
-                return -1.0D;
-            }
-            if (state.isAir() || !state.getFluidState().isEmpty()) {
-                continue;
-            }
-            try {
-                if (state.getCollisionShape(level, pos).isEmpty()) {
-                    continue;
-                }
-            } catch (RuntimeException failure) {
-                continue;
-            }
-            if (along < NEAR_SKIP) {
-                continue;
-            }
-            return fraction;
-        }
-        return -1.0D;
-    }
+   private static void appendShaolibDisplayContacts(Level var0, List<Contact> var1, Vec3 var2, double var3, Vec3 var5, Set<UUID> var6) {
+      if (ShaolibBridge.available()) {
+         if (rootLevel(var0) instanceof ServerLevel var8) {
+            String var9 = var8.dimension().location().toString();
 
-    /**
-     * Blocks between two samples of the cross-check walk, by distance.
-     *
-     * <p>The walk exists to catch a clip that is blind, so it has to read real blocks - but it does
-     * not have to read them at one fixed density for a twelve-block ray and a five-hundred-block
-     * one. Near the aerial a one-block step is what makes the walk worth running at all; at four
-     * hundred blocks a six-block step still crosses every hill and costs a twelfth of the reads.
-     * Coarser sampling can only ever miss a thin wall (a false "visible"), which is the direction
-     * this screen is allowed to err in.</p>
-     */
-    private static double firecontrolcompat$marchStep(double span) {
-        if (!(span > 0.0D) || !Double.isFinite(span)) {
-            return MARCH_STEP;
-        }
-        if (span <= 24.0D) {
-            return 1.0D;
-        }
-        if (span <= 96.0D) {
-            return MARCH_STEP;
-        }
-        if (span <= 256.0D) {
-            return 3.0D;
-        }
-        return 6.0D;
-    }
+            for (Object var11 : ShaolibBridge.activeInstances()) {
+               if (var11 != null && ShaolibBridge.isTauOrHellfire(var11) && ShaolibBridge.isAlive(var11) && var9.equals(ShaolibBridge.dimensionId(var11))) {
+                  UUID var12 = ShaolibBridge.uuidFor(var11);
+                  if (!var6.contains(var12)) {
+                     Vec3 var13 = ShaolibBridge.position(var11);
+                     if (var13 != null) {
+                        double var14 = var13.distanceTo(var2);
+                        if (!(var14 > var3) && !(var14 < 1.0)) {
+                           Vec3 var16 = ShaolibBridge.velocity(var11);
+                           Vec3 var17 = var13.subtract(var2).normalize();
+                           double var18 = -var16.subtract(var5).dot(var17) * 20.0;
+                           var1.add(new Contact(new TargetKey(var12, false), Set.of(), var13, var16, new AABB(var13, var13).inflate(0.75), var14, var18, true));
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      }
+   }
 
-    /** Display-side twin of {@link #stripTerrainBlocked}: same tests, the display's own contact type. */
-    public static TerrainReport stripTerrainBlockedDisplay(
-            Level level, Vec3 origin, double range, List<ConnectedDisplayBlockEntity.Contact> contacts) {
-        if (level == null || origin == null || contacts == null || contacts.isEmpty()) {
-            return new TerrainReport(contacts == null ? 0 : contacts.size(), 0, 0, 0, 0, 0, 0, "disabled");
-        }
-        if (!OcclusionSwitch.enabled()) {
-            // Same contract as the radar-side strip: off means every contact is visible, and no
-            // block is read, no entry is written.
-            return new TerrainReport(contacts.size(), contacts.size(), 0, 0, 0, 0, 0, "disabled");
-        }
-        long now = firecontrolcompat$tick(level);
-        String dimension = firecontrolcompat$dimension(level);
-        OcclusionPerf.beginSweep();
-        SubLevelPositions.BlockSpace terrainSpace = firecontrolcompat$space(level, origin, now);
-        double looseSqr = range * 1.5D * range * 1.5D;
-        double early = firecontrolcompat$sightLimit(range);
-        double earlySqr = early * early;
-        int total = contacts.size();
-        int[] raycastFailed = new int[1];
-        contacts.removeIf(contact -> {
-            Vec3 at = contact == null ? null : contact.center();
-            if (at == null) {
-                return false;
-            }
-            double distanceSqr = at.distanceToSqr(origin);
-            if (distanceSqr > looseSqr) {
-                return false;
-            }
-            if (distanceSqr > earlySqr) {
-                OcclusionPerf.skipRange();
-                return false;
-            }
-            return blockedReason(dimension, now, terrainSpace, origin, at, contact.bounds(),
-                    raycastFailed) != null;
-        });
-        int occluded = Math.max(0, total - contacts.size());
-        TerrainReport report = new TerrainReport(total, total - occluded, occluded, 0, occluded, 0,
-                raycastFailed[0], raycastFailed[0] > 0 ? "raycast-fail"
-                        : (terrainSpace != null && terrainSpace.isPlot() ? "plot" : "none"));
-        reportOcclusion(level, report);
-        firecontrolcompat$reportPerf(now);
-        return report;
-    }
+   private static void appendShaolibRadarContacts(
+      Level var0, List<RadarContact> var1, Set<UUID> var2, StabilizerControllerBlockEntity var3, boolean var4, Vec3 var5, double var6
+   ) {
+      if (ShaolibBridge.available()) {
+         if (rootLevel(var0) instanceof ServerLevel var9) {
+            String var10 = var9.dimension().location().toString();
 
-    /** What one terrain pass saw, and why it could not run when it could not. */
-    public record TerrainReport(
-            int total,
-            int visible,
-            int occluded,
-            int fluid,
-            int terrain,
-            int submerged,
-            int raycastFailures,
-            String reason
-    ) {
-    }
+            for (Object var12 : ShaolibBridge.activeInstances()) {
+               if (var12 != null && ShaolibBridge.isTauOrHellfire(var12) && ShaolibBridge.isAlive(var12) && var10.equals(ShaolibBridge.dimensionId(var12))) {
+                  UUID var13 = ShaolibBridge.uuidFor(var12);
+                  if (!var2.contains(var13)) {
+                     Vec3 var14 = ShaolibBridge.position(var12);
+                     if (var14 != null) {
+                        AABB var15 = new AABB(var14, var14).inflate(0.75);
+                        if (inRadarVolume(var3, var4, var5, var14, var15, var6)) {
+                           var1.add(new RadarContact(var13, var14, ShaolibBridge.velocity(var12), var15, Set.of(), true));
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      }
+   }
 
-    /** Quietest gap between two "occlusion" lines, in ticks. */
-    private static final int OCCLUSION_LOG_TICKS = 40;
+   static {
+      StartupProbe.staticBegin("CompatScanner");
+      StartupProbe.staticEnd("CompatScanner");
+   }
 
-    /** Tick of the last "occlusion" line, or {@code 0} before the first one. */
-    private static long occlusionLogAt;
+   private record CachedScan(long tick, List<Entity> candidates) {
+   }
 
-    /** Quietest gap between two "occlusion enter" lines, in ticks. */
-    private static long enterLogAt;
+   private interface EntityConsumer {
+      void accept(Entity var1);
+   }
 
-    /**
-     * Whether the last self test could not see the world at all.
-     *
-     * <p>Kept so the report line can say so instead of reporting a clean {@code occluded=0} that
-     * means nothing: a blind clip and a clear sky print the same counts.</p>
-     */
-    private static volatile boolean terrainBlind;
+   private record Probe(String space, String down, int solid, String method, String block, double hit) {
+      boolean healthy() {
+         return this.solid > 0 || !"clear".equals(this.down);
+      }
+   }
 
-    /**
-     * One line per forty ticks, and one straight away whenever the ground removed something.
-     *
-     * <pre>occlusion: total=&lt;n&gt; visible=&lt;n&gt; occluded=&lt;n&gt; fluid=&lt;n&gt; terrain=&lt;n&gt; submerged=&lt;n&gt; reason=&lt;none|plot|raycast-fail|disabled&gt; blind=&lt;bool&gt; mode=&lt;root|plot&gt;</pre>
-     *
-     * <p>The three counts are split because the three failures mean different things: a contact
-     * under water is a target that dived, one behind cover is a target with no line, and a hull
-     * awash past its deck is a target that is half sunk. {@code reason=plot} says the ray had to be
-     * cast in a sub-level's own stored space, because the main level holds no blocks where the world
-     * is drawn - the case that used to make the screen do nothing. {@code blind=true} means
-     * neither space could see any block, so the counts above say nothing about the world.</p>
-     */
-    private static void reportOcclusion(Level level, TerrainReport report) {
-        long now = 0L;
-        try {
-            now = level == null ? 0L : level.getGameTime();
-        } catch (Throwable ignored) {
-            // a level without a clock still reports its first line
-        }
-        boolean urgent = report.occluded() > 0 || "raycast-fail".equals(report.reason());
-        if (!urgent && occlusionLogAt != 0L && now - occlusionLogAt < OCCLUSION_LOG_TICKS) {
-            return;
-        }
-        occlusionLogAt = now;
-        FireControlCompat.LOGGER.info(
-                "occlusion: total={} visible={} occluded={} fluid={} terrain={} submerged={} raycastfail={} reason={} blind={} mode={}",
-                report.total(), report.visible(), report.occluded(), report.fluid(),
-                report.terrain(), report.submerged(), report.raycastFailures(), report.reason(),
-                terrainBlind, firecontrolcompat$modeName());
-    }
+   @Deprecated
+   private static final class Sight {
+      String reason;
+      String method = "-";
+      double hit = -1.0;
+      String block = "-";
+      String space = "-";
+   }
 
+   private record SweepCells(int ox, int oy, int oz, int tx, int ty, int tz) {
+   }
 
-    /**
-     * Ordnance the sweep would otherwise look straight past.
-     *
-     * <p>A ground radar's elevation ceiling keeps its sweep below the sky above
-     * it, which is right for a post watching the horizon and wrong for one being
-     * attacked from it: a top attack comes down on the mount from nearly
-     * overhead, and through the whole terminal dive it sits above that ceiling
-     * and is painted by nobody. The track is then dropped in the second the
-     * round has to be shot at, and neither the crew nor the automatic defense
-     * ever gets a shot at it.</p>
-     *
-     * <p>Ordnance is therefore painted outside the window as well, on either
-     * side of it: above the ceiling, and below a depression floor that a post
-     * on a ridge or a ship riding high would otherwise keep its sweep under.
-     * Nothing else changes: structures still obey the window, the range gate
-     * still applies, and the IFF and speed gates run over these contacts like
-     * the rest.</p>
-     */
-    public static void appendOverheadContacts(
-            StabilizerControllerBlockEntity controller,
-            List<StabilizerControllerBlockEntity.RadarContact> contacts
-    ) {
-        Level level = controller.getLevel();
-        if (level == null || controller.isAircraftRadarMode()) {
-            return;
-        }
-        Vec3 origin = controller.getRadarOrigin();
-        if (origin == null) {
-            return;
-        }
-        double range = controller.getRadarRange();
-        double ceiling = controller.getRadarElevation();
-        Set<UUID> existing = new HashSet<>();
-        for (StabilizerControllerBlockEntity.RadarContact contact : contacts) {
-            existing.add(contact.subLevelId());
-        }
-        Set<UUID> visited = new HashSet<>();
-        int overhead = 0;
-        int hidden = 0;
-        for (Entity entity : firecontrolcompat$candidates(level, controller, origin, range)) {
-            if (!visited.add(entity.getUUID()) || existing.contains(entity.getUUID())) {
-                continue;
-            }
-            if (isOwnFireControlOrdnance(entity) || !isOrdnance(entity)) {
-                continue;
-            }
-            Vec3 center = MianbaoMissileCompat.getWorldPosition(entity);
-            AABB bounds = entity.getBoundingBox();
-            if (center == null || bounds == null || center.distanceTo(origin) > range) {
-                continue;
-            }
-            if (outsideCruiseStealth(center, origin, entity)) {
-                continue;
-            }
-            if (elevationWindowHolds(controller, origin, bounds)) {
-                continue;
-            }
-            overhead++;
-            // The list-wide screen has already run by the time this append happens, so each
-            // candidate is tested here instead - otherwise every contact this method adds is
-            // exempt from terrain, which is exactly the family a crew watches most: the ordnance
-            // the elevation window turned away. A round below a ridge line is hidden by that ridge
-            // whether or not the window also turned it away.
-            if (overlooks(level, origin, range, center, bounds)) {
-                hidden++;
-                continue;
-            }
-            contacts.add(new StabilizerControllerBlockEntity.RadarContact(
-                    entity.getUUID(),
-                    center,
-                    MianbaoMissileCompat.getWorldVelocity(entity),
-                    bounds,
-                    Set.of(),
-                    // Ordnance, not a structure: the radar list and everything
-                    // built on it - interception priority, the diving hand
-                    // over, the automatic defense - is decided by this flag.
-                    true
-            ));
-        }
-        if (overhead > 0) {
-            FireControlCompat.LOGGER.info(
-                    "occlusion: scope=overhead total={} visible={} occluded={} reason={}",
-                    overhead, overhead - hidden, hidden, "none");
-        }
-    }
-
-    /** Every entity family of flying ordnance a radar should treat as a threat. */
-    private static boolean isOrdnance(Entity entity) {
-        if (entity == null) {
-            return false;
-        }
-        try {
-            return TargetClassifier.isCompatMissile(entity)
-                    || MianbaoAirDefenseCompat.isMissile(entity)
-                    || MianbaoMissileCompat.isGuidedMissile(entity)
-                    || MianbaoCruiseMissileCompat.isRadarMissile(entity)
-                    || MianbaoAircraftCompat.isAirToGroundMissile(entity);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /**
-     * The elevation of the lowest point of a contact's box above the radar, in
-     * degrees. This is the same measure the sweep's own window is built on, so a
-     * contact whose reading is above the ceiling is one the window itself turned
-     * away.
-     */
-    private static double lowestElevationDegrees(Vec3 origin, AABB bounds) {
-        double closestX = Math.max(bounds.minX, Math.min(bounds.maxX, origin.x));
-        double closestZ = Math.max(bounds.minZ, Math.min(bounds.maxZ, origin.z));
-        double horizontalMin = Math.sqrt((closestX - origin.x) * (closestX - origin.x) + (closestZ - origin.z) * (closestZ - origin.z));
-        double horizontalMax = 0.0;
-        for (double x : new double[]{bounds.minX, bounds.maxX}) {
-            for (double z : new double[]{bounds.minZ, bounds.maxZ}) {
-                horizontalMax = Math.max(horizontalMax, Math.sqrt((x - origin.x) * (x - origin.x) + (z - origin.z) * (z - origin.z)));
-            }
-        }
-        double lowY = bounds.minY - origin.y;
-        return Math.toDegrees(Math.atan2(lowY, Math.max(1.0E-6, lowY <= 0.0 ? horizontalMin : horizontalMax)));
-    }
-
-    private static boolean isOwnFireControlOrdnance(Entity entity) {
-        boolean flagged = entity.getPersistentData().getBoolean("CreateFireControlDisplayGuided")
-                || entity.getPersistentData().getBoolean("CreateFireControlAaGuided")
-                || entity.getPersistentData().getBoolean("CreateFireControlIntercepted");
-        if (!flagged) {
-            return false;
-        }
-        // The heavy air-defense missile must remain a visible missile threat
-        // so the automatic missile defense can engage it.
-        return !TargetClassifier.isHeavyAaMissile(entity);
-    }
-
-    /**
-     * The ordnance this radar can see: a list of candidates kept for a few
-     * sweeps and resolved back to live entities on every use, so positions stay
-     * current while the expensive search is not repeated every sweep.
-     */
-    private static List<Entity> firecontrolcompat$candidates(
-            Level level, StabilizerControllerBlockEntity controller, Vec3 origin, double range) {
-        long now = level.getGameTime();
-        CachedScan cached = SCAN_CACHE.get(controller);
-        List<Entity> found = new ArrayList<>();
-        if (cached != null && now - cached.tick() < SCAN_REFRESH_TICKS) {
-            for (Entity entity : cached.candidates()) {
-                if (entity.isAlive() && !entity.isRemoved()) {
-                    found.add(entity);
-                }
-            }
-            return found;
-        }
-        Set<UUID> seen = new HashSet<>();
-        scanEntities(level, origin, range, entity -> {
-            if (isOwnFireControlOrdnance(entity) || seen.contains(entity.getUUID())) {
-                return;
-            }
-            if (!isOrdnance(entity)) {
-                return;
-            }
-            seen.add(entity.getUUID());
-            found.add(entity);
-        });
-        SCAN_CACHE.put(controller, new CachedScan(now, List.copyOf(found)));
-        return found;
-    }
-
-    private interface EntityConsumer {
-        void accept(Entity entity);
-    }
-
-    private static void scanEntities(Level level, Vec3 origin, double range, EntityConsumer consumer) {
-        AABB query = new AABB(origin, origin).inflate(range);
-        Level root = rootLevel(level);
-        if (root != null && root != level) {
-            for (Entity entity : root.getEntitiesOfClass(Entity.class, query, entity -> entity.isAlive() && !entity.isRemoved())) {
-                consumer.accept(entity);
-            }
-        }
-        for (Entity entity : level.getEntitiesOfClass(Entity.class, query, entity -> entity.isAlive() && !entity.isRemoved())) {
-            consumer.accept(entity);
-        }
-    }
-
-    private static Level rootLevel(Level level) {
-        try {
-            return SubLevelContainer.getContainer(level).getLevel();
-        } catch (Throwable t) {
-            return level;
-        }
-    }
-
-    private static boolean inRadarVolume(
-            StabilizerControllerBlockEntity controller,
-            boolean aircraft,
-            Vec3 origin,
-            Vec3 center,
-            AABB bounds,
-            double range
-    ) {
-        if (center.distanceToSqr(origin) > range * range) {
-            return false;
-        }
-        if (aircraft) {
-            Vec3 forward = controller.getAircraftRadarForward();
-            Vec3 up = controller.getAircraftRadarUp();
-            Vec3 right = forward.cross(up).normalize();
-            Vec3 planarForward = forward.subtract(up.scale(forward.dot(up))).normalize();
-            Vec3 delta = center.subtract(origin);
-            double longitudinal = delta.dot(planarForward);
-            if (longitudinal <= 0.0) {
-                return false;
-            }
-            double azimuth = Math.toDegrees(Math.atan2(delta.dot(right), longitudinal));
-            double elevation = Math.toDegrees(Math.atan2(delta.dot(up), Math.sqrt(longitudinal * longitudinal + Math.pow(delta.dot(right), 2.0))));
-            return Math.abs(azimuth) <= controller.getAircraftRadarHorizontalHalfAngle()
-                    && Math.abs(elevation) <= controller.getAircraftRadarVerticalAngle() * 0.5;
-        }
-
-        double closestX = Math.max(bounds.minX, Math.min(bounds.maxX, origin.x));
-        double closestZ = Math.max(bounds.minZ, Math.min(bounds.maxZ, origin.z));
-        double horizontalMin = Math.sqrt((closestX - origin.x) * (closestX - origin.x) + (closestZ - origin.z) * (closestZ - origin.z));
-        double horizontalMax = 0.0;
-        for (double x : new double[]{bounds.minX, bounds.maxX}) {
-            for (double z : new double[]{bounds.minZ, bounds.maxZ}) {
-                horizontalMax = Math.max(horizontalMax, Math.sqrt((x - origin.x) * (x - origin.x) + (z - origin.z) * (z - origin.z)));
-            }
-        }
-        return elevationWindowHolds(controller, origin, bounds, horizontalMin, horizontalMax);
-    }
-
-    /** The sweep's own elevation window, applied to a contact's bounding box. */
-    private static boolean elevationWindowHolds(
-            StabilizerControllerBlockEntity controller, Vec3 origin, AABB bounds) {
-        double closestX = Math.max(bounds.minX, Math.min(bounds.maxX, origin.x));
-        double closestZ = Math.max(bounds.minZ, Math.min(bounds.maxZ, origin.z));
-        double horizontalMin = Math.sqrt((closestX - origin.x) * (closestX - origin.x) + (closestZ - origin.z) * (closestZ - origin.z));
-        double horizontalMax = 0.0;
-        for (double x : new double[]{bounds.minX, bounds.maxX}) {
-            for (double z : new double[]{bounds.minZ, bounds.maxZ}) {
-                horizontalMax = Math.max(horizontalMax, Math.sqrt((x - origin.x) * (x - origin.x) + (z - origin.z) * (z - origin.z)));
-            }
-        }
-        return elevationWindowHolds(controller, origin, bounds, horizontalMin, horizontalMax);
-    }
-
-    private static boolean elevationWindowHolds(
-            StabilizerControllerBlockEntity controller, Vec3 origin, AABB bounds,
-            double horizontalMin, double horizontalMax) {
-        double lowY = bounds.minY - origin.y;
-        double highY = bounds.maxY - origin.y;
-        double minElevation = Math.toDegrees(Math.atan2(lowY, Math.max(1.0E-6, lowY <= 0.0 ? horizontalMin : horizontalMax)));
-        double maxElevation = Math.toDegrees(Math.atan2(highY, Math.max(1.0E-6, highY >= 0.0 ? horizontalMin : horizontalMax)));
-        return maxElevation >= -controller.getRadarDepression() && minElevation <= controller.getRadarElevation();
-    }
-
-    private static void appendShaolibDisplayContacts(
-            Level level,
-            List<ConnectedDisplayBlockEntity.Contact> found,
-            Vec3 origin,
-            double radarRange,
-            Vec3 radarVelocity,
-            Set<UUID> existing
-    ) {
-        if (!ShaolibBridge.available()) {
-            return;
-        }
-        Level root = rootLevel(level);
-        if (!(root instanceof ServerLevel serverLevel)) {
-            return;
-        }
-        String dimension = serverLevel.dimension().location().toString();
-        for (Object instance : ShaolibBridge.activeInstances()) {
-            if (instance == null || !ShaolibBridge.isTauOrHellfire(instance) || !ShaolibBridge.isAlive(instance)) {
-                continue;
-            }
-            if (!dimension.equals(ShaolibBridge.dimensionId(instance))) {
-                continue;
-            }
-            UUID id = ShaolibBridge.uuidFor(instance);
-            if (existing.contains(id)) {
-                continue;
-            }
-            Vec3 center = ShaolibBridge.position(instance);
-            if (center == null) {
-                continue;
-            }
-            double distance = center.distanceTo(origin);
-            if (distance > radarRange || distance < 1.0) {
-                continue;
-            }
-            Vec3 velocity = ShaolibBridge.velocity(instance);
-            Vec3 los = center.subtract(origin).normalize();
-            double closing = -velocity.subtract(radarVelocity).dot(los) * 20.0;
-            found.add(new ConnectedDisplayBlockEntity.Contact(
-                    new ConnectedDisplayBlockEntity.TargetKey(id, false),
-                    Set.of(),
-                    center,
-                    velocity,
-                    new AABB(center, center).inflate(0.75),
-                    distance,
-                    closing,
-                    true
-            ));
-        }
-    }
-
-    private static void appendShaolibRadarContacts(
-            Level level,
-            List<StabilizerControllerBlockEntity.RadarContact> contacts,
-            Set<UUID> existing,
-            StabilizerControllerBlockEntity controller,
-            boolean aircraft,
-            Vec3 origin,
-            double range
-    ) {
-        if (!ShaolibBridge.available()) {
-            return;
-        }
-        Level root = rootLevel(level);
-        if (!(root instanceof ServerLevel serverLevel)) {
-            return;
-        }
-        String dimension = serverLevel.dimension().location().toString();
-        for (Object instance : ShaolibBridge.activeInstances()) {
-            if (instance == null || !ShaolibBridge.isTauOrHellfire(instance) || !ShaolibBridge.isAlive(instance)) {
-                continue;
-            }
-            if (!dimension.equals(ShaolibBridge.dimensionId(instance))) {
-                continue;
-            }
-            UUID id = ShaolibBridge.uuidFor(instance);
-            if (existing.contains(id)) {
-                continue;
-            }
-            Vec3 center = ShaolibBridge.position(instance);
-            if (center == null) {
-                continue;
-            }
-            AABB bounds = new AABB(center, center).inflate(0.75);
-            if (!inRadarVolume(controller, aircraft, origin, center, bounds, range)) {
-                continue;
-            }
-            contacts.add(new StabilizerControllerBlockEntity.RadarContact(
-                    id,
-                    center,
-                    ShaolibBridge.velocity(instance),
-                    bounds,
-                    Set.of(),
-                    // Ordnance, not a structure: the radar list and everything
-                    // built on it - interception priority, the diving hand
-                    // over, the automatic defense - is decided by this flag.
-                    true
-            ));
-        }
-    }
-
-    /** Startup cost probe: closes the static initialisation window opened at the top. */
-    static {
-        StartupProbe.staticEnd("CompatScanner");
-    }
+   public record TerrainReport(int total, int visible, int occluded, int fluid, int terrain, int submerged, int raycastFailures, String reason) {
+   }
 }

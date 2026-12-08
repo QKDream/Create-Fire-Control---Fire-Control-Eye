@@ -351,8 +351,8 @@ public final class BombRackCompat {
             return Guidance.TERMINAL;
         }
         if (label.contains("巡航")) {
-            // The cruise flies to whatever ground target the computer holds, a structure
-            // locked with the pod included.
+            // 巡航弹：放行条件是**雷达锁定**（CruiseMissileRackCompat.fire 里的雷达闸；
+            // canRelease 对巡航挂架直接放行）。这一条只是标签→制导族的历史映射。
             return Guidance.TERMINAL_OR_POD;
         }
         if (label.contains("激光")) {
@@ -381,6 +381,31 @@ public final class BombRackCompat {
      */
     public static boolean canRelease(
             Level level, BindingRef rack, boolean terminal, boolean pod, boolean lasing) {
+        // 巡航弹的放行条件是**雷达锁定**，由 CruiseMissileRackCompat.fire 自己判（那里会打
+        // `cruise: gate radar-lock=… pod-lock=… used=… reason=…`）。吊舱/终端机只是它算不出
+        // 落点时的补充来源，不再是必要条件 —— 所以这一层对巡航挂架直接放行，判定交给雷达闸。
+        // 窄分支：只认巡航挂架，滑翔炸弹/JDAM/激光弹的规则一个字都没动。
+        //
+        // 本节的两行日志是"巡航弹被吊舱拦住"这条报告的定位依据（每 20 tick 最多一行）：
+        //   cruise: rack-lookup canrelease rack=<pos> block=<id> resolved=<bool> matched=<bool> cruise=<bool>
+        //   canrelease: rack=<pos> isCruiseRack=<bool> result=<bool> reason=<cruise-shortcut|guidance:<G>|held-back>
+        // 判读：有 `canrelease` 行但没有 `cruise: fire-enter` 行 ⇒ 拦在这一层；两行都没有 ⇒
+        // 玩家的扳机根本没走到挂架（控制器 dispatch 那一层）。`block=` 就是实际方块 id，
+        // 它和 cruisemissilerack / cruisemissilelowrack 不符时，问题就是"认错了方块"。
+        try {
+            if (rack != null && CruiseMissileRackCompat.isCruiseRack(level, rack)) {
+                if (firecontrolcompat$releaseLogDue()) {
+                    net.minecraft.resources.ResourceLocation id =
+                            CruiseMissileRackCompat.recogniseRack(level, rack, "canrelease");
+                    FireControlCompat.LOGGER.info(
+                            "canrelease: rack={} isCruiseRack=true block={} result=true reason=cruise-shortcut",
+                            rack.pos(), id);
+                }
+                return true;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // 读不到方块就当不是巡航挂架，走下面的原规则
+        }
         Guidance guidance = guidanceOf(groundLabel(level, rack));
         boolean ok = switch (guidance) {
             case FREE -> true;
@@ -389,12 +414,31 @@ public final class BombRackCompat {
             case LASER -> lasing;
             case TERMINAL_OR_LASER -> terminal || lasing;
         };
+        if (firecontrolcompat$releaseLogDue()) {
+            FireControlCompat.LOGGER.info(
+                    "canrelease: rack={} isCruiseRack=false block={} guidance={} terminal={} pod={}"
+                            + " lasing={} result={} reason={}",
+                    rack == null ? null : rack.pos(), blockId(level, rack), guidance, terminal, pod,
+                    lasing, ok, ok ? "guidance-satisfied" : "held-back");
+        }
         if (!ok) {
             FireControlCompat.LOGGER.info(
                     "[firecontrolcompat] release held back guidance={} terminal={} pod={} lasing={} rack={}",
                     guidance, terminal, pod, lasing, rack == null ? null : rack.pos());
         }
         return ok;
+    }
+
+    /** {@code canRelease} 诊断行的限频（20 tick）。 */
+    private static long firecontrolcompat$releaseLogAt;
+
+    private static boolean firecontrolcompat$releaseLogDue() {
+        long now = System.currentTimeMillis();
+        if (now - firecontrolcompat$releaseLogAt < 1000L) {
+            return false;
+        }
+        firecontrolcompat$releaseLogAt = now;
+        return true;
     }
 
     /** Releases one round from the kind the trigger is on, cruise rails included. */

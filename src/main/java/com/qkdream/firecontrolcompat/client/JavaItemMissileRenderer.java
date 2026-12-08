@@ -121,6 +121,18 @@ public class JavaItemMissileRenderer<T extends BeamRidingMissileEntity> extends 
     /** Painted regions of {@link #texture}. */
     private final Skin skin;
 
+    /**
+     * Whether this round always uses the primitive airframe and never the item model.
+     *
+     * <p>Added for the rocket depth charge (2026-11). Its {@code models/item/rocket_depth_charge.json}
+     * is {@code item/generated} — a 16×16 sprite — so the item route draws a <b>flat card</b> in the
+     * world, which is what "the model is wrong" looked like. Making that item model 3D is not an
+     * option: the same file is the item's inventory/hand icon. So the round is drawn by the box
+     * airframe instead, while its icon stays the sprite. Every other round keeps the item route,
+     * because this flag defaults to {@code false}.</p>
+     */
+    private final boolean preferPrimitive;
+
     /** Last model state seen on the item route, for the report line. */
     private String modelState = "unknown";
 
@@ -150,6 +162,19 @@ public class JavaItemMissileRenderer<T extends BeamRidingMissileEntity> extends 
     public JavaItemMissileRenderer(EntityRendererProvider.Context context, Item airframe,
                                    String type, float scale, ResourceLocation texture,
                                    float bodyLength, float bodyRadius, Skin skin) {
+        this(context, airframe, type, scale, texture, bodyLength, bodyRadius, skin, false);
+    }
+
+    /**
+     * The same, with the airframe route chosen by the caller.
+     *
+     * @param preferPrimitive {@code true} skips the item model entirely and always draws the box
+     *                        airframe — for a round whose item model is a flat sprite
+     */
+    public JavaItemMissileRenderer(EntityRendererProvider.Context context, Item airframe,
+                                   String type, float scale, ResourceLocation texture,
+                                   float bodyLength, float bodyRadius, Skin skin,
+                                   boolean preferPrimitive) {
         super(context);
         this.airframe = new ItemStack(airframe);
         this.type = type;
@@ -158,6 +183,7 @@ public class JavaItemMissileRenderer<T extends BeamRidingMissileEntity> extends 
         this.bodyLength = bodyLength;
         this.bodyRadius = bodyRadius;
         this.skin = skin;
+        this.preferPrimitive = preferPrimitive;
         this.shadowRadius = 0.0F;
         FireControlCompat.LOGGER.info(
                 "ir-atgm renderer: type={} renderer=JavaItemMissileRenderer airframe={} texture={}"
@@ -165,7 +191,7 @@ public class JavaItemMissileRenderer<T extends BeamRidingMissileEntity> extends 
                 type, airframe, texture, String.format(Locale.ROOT, "%.2f", scale),
                 String.format(Locale.ROOT, "%.1f", bodyLength),
                 String.format(Locale.ROOT, "%.2f", bodyRadius),
-                ITEM_MODEL_ROUTE ? "item-model" : "primitive");
+                preferPrimitive ? "primitive-forced" : ITEM_MODEL_ROUTE ? "item-model" : "primitive");
     }
 
     /**
@@ -262,7 +288,7 @@ public class JavaItemMissileRenderer<T extends BeamRidingMissileEntity> extends 
             poseStack.scale(this.scale, this.scale, this.scale);
         }
         boolean drawn = false;
-        if (ITEM_MODEL_ROUTE) {
+        if (ITEM_MODEL_ROUTE && !this.preferPrimitive) {
             // Past the far plane fire control hands renderers a buffer pinned to its own texture;
             // bufferFor answers one that keeps the block atlas, which is what an item model's
             // atlas-UV vertices need.

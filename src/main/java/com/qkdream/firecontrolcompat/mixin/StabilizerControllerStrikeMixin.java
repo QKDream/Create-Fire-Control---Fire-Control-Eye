@@ -5,6 +5,7 @@ import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.qkdream.firecontrolcompat.BombRackCompat;
+import com.qkdream.firecontrolcompat.CruiseMissileRackCompat;
 import com.qkdream.firecontrolcompat.FireControlCompat;
 import com.qkdream.firecontrolcompat.StrikePoints;
 import com.qkdream.firecontrolcompat.laser.LaserSpots;
@@ -124,6 +125,37 @@ public abstract class StabilizerControllerStrikeMixin {
             return;
         }
         List<BindingRef> racks = self.getAircraftMissileRacks();
+        // ------------------------------------------------------------------
+        // 巡航挂架（本轮 A）：**先于炸弹表**直接交给它自己的发射链。
+        //
+        // 现场证据：`bomb release idle racks=1 ids=cruisemissilerack>cruisemissilerack@20481034,…[-]
+        // selected=AIR_TO_GROUND_DIRECT` —— 这一行是下面 `carrying==false` 分支打出来的，
+        // 说明 `BombRackCompat.isLoadedBombRack`（炸弹表 SPECS 里没有巡航弹）答 false，
+        // 于是整个方法在 canRelease 之前就 return 了：`canrelease:` 与 `cruise:` 一行都不会出现。
+        // 所以巡航弹必须在这张炸弹表<b>之外</b>分叉。
+        // ------------------------------------------------------------------
+        boolean cruise = false;
+        for (BindingRef rack : racks) {
+            boolean isCruise;
+            try {
+                isCruise = CruiseMissileRackCompat.isCruiseRack(level, rack);
+            } catch (RuntimeException | LinkageError ignored) {
+                isCruise = false;
+            }
+            if (!isCruise) {
+                continue;
+            }
+            cruise = true;
+            FireControlCompat.LOGGER.info(
+                    "trigger: controller={} action=fireNextAircraftMissile targets={} rack={}"
+                            + " dispatch=StabilizerControllerStrikeMixin#releaseBombRack -> cruise",
+                    self.getBlockPos().toShortString(), racks.size(),
+                    rack == null ? null : rack.pos());
+            if (rack != null && CruiseMissileRackCompat.fire(level, rack.pos())) {
+                ci.cancel();
+                return;
+            }
+        }
         boolean carrying = false;
         for (BindingRef rack : racks) {
             if (BombRackCompat.isLoadedBombRack(level, rack)) {
@@ -132,13 +164,11 @@ public abstract class StabilizerControllerStrikeMixin {
             }
         }
         if (!carrying) {
-            // Nothing of ours on this computer, so 面包学's own rails keep the
-            // stock release. The racks are named anyway: an empty line here used
-            // to mean "no rack of ours is bound", which is the one case that had
-            // no evidence at all when a rack would not release.
-            FireControlCompat.LOGGER.info("[firecontrolcompat] bomb release idle racks={} ids={} selected={}",
+            // 巡航挂架已经在上面分叉掉了，所以走到这里的"空"是真的空。
+            FireControlCompat.LOGGER.info(
+                    "[firecontrolcompat] bomb release idle racks={} ids={} selected={} cruise={}",
                     racks.size(), BombRackCompat.describeRacks(level, racks),
-                    self.getSelectedAircraftWeapon());
+                    self.getSelectedAircraftWeapon(), cruise);
             return;
         }
         MianbaoAircraftCompat.WeaponType selected = self.getSelectedAircraftWeapon();

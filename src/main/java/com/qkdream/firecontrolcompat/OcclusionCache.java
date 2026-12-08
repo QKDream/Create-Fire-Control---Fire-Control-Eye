@@ -36,11 +36,26 @@ import java.util.Map;
  *
  * <p>No Minecraft type is named here on purpose: the offline benchmark drives this class directly
  * with plain javac and no game on the classpath.</p>
+ *
+ * @deprecated 1.80: the enabled screen runs on the upstream {@code RadarVisibility} engine (see
+ *             {@link RadarTerrain}), which keeps its own per-target samples and pending tracks, so
+ *             this cache is only touched by our own fallback raycast - and that fallback only runs
+ *             on a pack without create-fire-control. Kept, not deleted, so the fallback stays a
+ *             working screen instead of a crash, but nothing here is on the normal path.
  */
+@Deprecated
 public final class OcclusionCache {
 
-    /** How long a clear verdict is reused, in ticks. Also the per-target recheck interval. */
-    public static final int TTL_TICKS = 2;
+    /**
+     * How long a clear verdict is reused, in ticks. Also the per-target recheck interval.
+     *
+     * <p>1.80 里这是 2：一条 {@code level.clip} 要 0.5 秒，而同一个 (雷达格, 目标格) 在两次扫描
+     * 之间几乎必然重复，2 tick 的窗口等于让它们<b>每两次扫描就要重算一次</b>。抬到 12 tick
+     * （0.6 秒）之后，同一目标在一整轮扫掠里最多算一次，跨扫描也能复用。安全方向没有变：这里
+     * <b>只存"看得见"</b>的结论，过期的条目最多让一个刚躲进掩体的目标多显示 0.6 秒，永远不会把
+     * 看得见的目标判成被挡。</p>
+     */
+    public static final int TTL_TICKS = 12;
 
     /** Log2 of {@link #CELL_BLOCKS}. */
     private static final int CELL_SHIFT = 2;

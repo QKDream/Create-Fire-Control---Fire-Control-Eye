@@ -13,10 +13,11 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * {@code /firecontrol occlusion}: reads and sets the terrain radar screen.
  *
  * <p>The screen hides from a radar whatever the ground, the water or a hull awash past its deck
- * stands in front of. It has been on by default since it was added, and a crew that either wants
- * every painted contact back or wants to check whether the screen is hiding something had no way
- * to ask. This adds that: a bare command reports the switch and what it has been doing, and
- * {@code on} / {@code off} set it.</p>
+ * stands in front of. It used to be on by default; since 1.80 it is <b>off</b> until someone asks
+ * for it, and what it runs when it is on is the upstream engine rather than our own rays (see
+ * {@link OcclusionSwitch} and {@link RadarTerrain}). A crew that wants every painted contact back -
+ * or wants to check whether the screen is hiding something - has this command: a bare command
+ * reports the switch and what it has been doing, and {@code on} / {@code off} set it.</p>
  *
  * <p>Reading is open to everyone - knowing whether the screen is on is part of diagnosing a radar
  * that looks wrong, and a non-operator can be asked to type it. Changing it needs permission level
@@ -104,15 +105,26 @@ public final class OcclusionCommand {
         }
     }
 
-    /** The one-line status a player reads and a bug report quotes. */
+    /**
+     * The one-line status a player reads and a bug report quotes.
+     *
+     * <p>{@code engine=} is the terrain engine an <b>enabled</b> screen would use:
+     * {@code upstream} (the fire control mod's own bounded {@code RadarVisibility}),
+     * {@code own-raycast} (this mod's fallback, only when that engine is absent), or {@code off}
+     * while the switch is off. The {@code hits=} / {@code avg-us=} numbers belong to our own
+     * raycast, so on a normal pack they stay at zero - the upstream engine keeps its own counters
+     * and reports them in the {@code occlusion: engine=upstream} line instead.</p>
+     */
     public static String statusLine() {
         double avg = OcclusionPerf.lastWindowCalls() > 0L
                 ? OcclusionPerf.lastAvgMicros()
                 : OcclusionPerf.lifetimeAvgMicros();
         return String.format(Locale.ROOT,
-                "occlusion: enabled=%s source=%s hits=%d avg-us=%.1f last-sweep-us=%.1f"
+                "occlusion: enabled=%s source=%s engine=%s hits=%d avg-us=%.1f last-sweep-us=%.1f"
                         + " max-us=%d skipped-cache=%d skipped-range=%d calls=%d",
-                OcclusionSwitch.enabled(), OcclusionSwitch.source(), OcclusionPerf.totalHits(),
+                OcclusionSwitch.enabled(), OcclusionSwitch.source(),
+                OcclusionSwitch.enabled() ? RadarTerrain.engineName() : "off",
+                OcclusionPerf.totalHits(),
                 avg, OcclusionPerf.lastSweepMicros(), OcclusionPerf.lastMaxMicros(),
                 OcclusionPerf.totalSkippedCache(), OcclusionPerf.totalSkippedRange(),
                 OcclusionPerf.totalCalls());

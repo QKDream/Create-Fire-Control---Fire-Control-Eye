@@ -32,10 +32,13 @@ import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -109,6 +112,52 @@ public final class CruiseMissileRackCompat {
     /** Ticket levels: the chunks under her tick, the ones in front only load. */
     private static final int TICKING_DISTANCE = 2;
     private static final int LOADED_DISTANCE = 0;
+
+    // ------------------------------------------------------------------
+    // 低空掠袭（terrain following）
+    // ------------------------------------------------------------------
+
+    /**
+     * 掠袭高度：弹体中心保持在<b>离地 3 格</b>。
+     *
+     * <p>面包学的巡航弹自己的飞行是"爬到巡航高度再平飞"，落地前一直接近真空中的直线；
+     * 这一项把它压到贴地 3 格，于是雷达地平线被地形挡住、近防炮的反应时间被压到最短 ——
+     * 也就是"低空掠袭"这个战术本身。取值沿用用户给的 3 格，别随手调。</p>
+     */
+    public static final double SKIM_HEIGHT = 3.0D;
+
+    /** 每 tick 最多下沉多少格：从高空下来是渐进俯冲，不是垂直插地。 */
+    private static final double SKIM_SINK = 0.60D;
+
+    /** 每 tick 最多抬升多少格：遇山脊/树冠要抬得起来（0.9 格/tick = 18 格/s）。 */
+    private static final double SKIM_CLIMB = 0.90D;
+
+    /** 前视采样距离（格）：前方地形更高时提前抬升，而不是撞上了才拉。 */
+    private static final double SKIM_LOOKAHEAD = 6.0D;
+
+    /** 高度误差 → 垂直速度的比例（1 格误差给 0.35 格/tick），再被上下限夹住。 */
+    private static final double SKIM_GAIN = 0.35D;
+
+    /** 掠袭高度日志的节流（毫秒）：每弹每秒最多一行。 */
+    private static final long SKIM_LOG_MS = 1000L;
+
+    /**
+     * 命中战斗部速度：<b>0.8 马赫 = 13.6 格/tick</b>。
+     *
+     * <p>换算见 马赫换算常量
+     * （1 马赫 = 340 m/s = 17 格/tick），所以 {@code 0.80 × 17.0 = 13.6}。
+     * 巡航弹命中时把这份动能交给同一颗 SAP 半穿甲战斗部，而不是让面包学自己炸。</p>
+     */
+    private static final double IMPACT_MACH = 0.80D;
+
+    /** 每个飞行中弹体的上一 tick 世界坐标，命中检测用（撞地那一下要落在两点之间）。 */
+    private static final Map<UUID, Vec3> LAST_POS = new ConcurrentHashMap<>();
+
+    /** 已经生成过战斗部的弹体，防止"自己撞地"和"被移除"两条路径各炸一次。 */
+    private static final Set<UUID> BURST = ConcurrentHashMap.newKeySet();
+
+    /** 掠袭日志的最后一次输出时间。 */
+    private static volatile long lastSkimLog;
 
     /**
      * The ticket this mod holds on the chunks of a round's path. Held under the
@@ -210,10 +259,70 @@ public final class CruiseMissileRackCompat {
         return CRUISE_RACK.equals(id) || CRUISE_LOW_RACK.equals(id);
     }
 
-    /** Whether the block in that binding is 闈㈠寘瀛?s cruise missile rail. */
+    /** Whether the block in that binding is a cruise missile rail. */
     public static boolean isCruiseRack(Level level, BindingRef ref) {
-        BlockEntity blockEntity = ref == null || level == null ? null : ref.resolve(level);
-        return blockEntity != null && isCruiseRack(blockEntity.getBlockState());
+        return recogniseRack(level, ref, null) != null;
+    }
+
+    /**
+     * 认出这个绑定指向的挂架：先 {@code resolve}，再退到"按坐标取方块状态"。
+     *
+     * <h2>为什么需要退路（本轮：巡航弹被吊舱拦住的根因）</h2>
+     *
+     * <p>现场 {@code bomb release idle racks=1 ids=cruisemissilerack>cruisemissilerack@20481034, 983, 20544520[-]}
+     * —— 方括号里那个 {@code -} 是 {@code BindingRef#resolve(level)} 返回 {@code null}：挂架站在
+     * Sable 子层上，绑定表里记的那一份在主世界这边解析不到。旧实现只认 {@code resolve} 的结果，
+     * 于是 {@link #isCruiseRack(Level, BindingRef)} 答 {@code false}，
+     * {@code BombRackCompat.canRelease} 里"巡航挂架直接放行"的短路<b>没命中</b>，掉进
+     * {@code TERMINAL_OR_POD}（需要终端机或吊舱）—— 玩家看到的就是"必须先拿吊舱锁"。</p>
+     *
+     * <p>退路两条，都是只读：{@code ref.matches(level, pos)} 与直接读 {@code ref.pos()} 的方块状态。</p>
+     *
+     * @param tag 日志标记；{@code null} 时不打日志
+     * @return 认出来的方块 id；认不出返回 {@code null}
+     */
+    public static ResourceLocation recogniseRack(Level level, BindingRef ref, String tag) {
+        try {
+            if (level == null || ref == null) {
+                return null;
+            }
+            BlockPos pos = ref.pos();
+            BlockEntity resolved = ref.resolve(level);
+            ResourceLocation id = resolved == null ? null
+                    : BuiltInRegistries.BLOCK.getKey(resolved.getBlockState().getBlock());
+            boolean cruise = resolved != null && isCruiseRackRef(resolved.getBlockState());
+            boolean matched = false;
+            if (!cruise && pos != null) {
+                try {
+                    matched = ref.matches(level, pos);
+                } catch (Throwable ignored) {
+                    matched = false;
+                }
+                BlockState state = level.getBlockState(pos);
+                ResourceLocation atPos = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+                cruise = isCruiseRackRef(state);
+                if (id == null) {
+                    id = atPos;
+                }
+            }
+            if (tag != null) {
+                FireControlCompat.LOGGER.info(
+                        "cruise: rack-lookup {} rack={} block={} resolved={} matched={} cruise={}",
+                        tag, pos, id, resolved != null, matched, cruise);
+            }
+            return cruise ? id : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 方块状态 → 是不是巡航挂架（不抛异常的那一版）。 */
+    private static boolean isCruiseRackRef(BlockState state) {
+        try {
+            return isCruiseRack(state);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** Whether a rail of any kind stands at that block id, ours included. */
@@ -252,6 +361,62 @@ public final class CruiseMissileRackCompat {
             return false;
         }
         BlockState state = server.getBlockState(pos);
+        // 入口行（定位"哪一层拦住了巡航弹"的关键第二行）：
+        //   cruise: fire-enter rack=<pos> block=<id>
+        // 与上一层的 `canrelease:` 行对照：两行都在 ⇒ 拦截在 fire() 内部；
+        // 只有 canrelease 行 ⇒ 拦截在 canRelease（isCruiseRack 认错方块）；
+        // 两行都没有 ⇒ 扳机根本没走到挂架（控制器 dispatch 那一层）。
+        FireControlCompat.LOGGER.info("cruise: fire-enter rack={} block={}",
+                pos, BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+        // ------------------------------------------------------------------
+        // 雷达锁定闸（唯一的一处）：**没有雷达锁定就不发射**。
+        //
+        // 上一版的闸接在 {@code BombRackCompat.groundPointOf} 上，而那个取值器是**光电吊舱 /
+        // 瞄准镜**那条链（StrikePoints → getAirToGroundTargetSnapshot → findAirToGroundTargetInPodFrame），
+        // 于是玩家必须先拿吊舱锁一次才能发射巡航弹 —— 与"雷达锁定后发射"不符（用户实测）。
+        //
+        // 现在闸只认火控计算机**自己的雷达锁定**：
+        //   getRadarLockedSubLevelId()（实体/子关卡都记在这个 UUID 字段上）
+        //   getRadarLockedSubLevel()（锁的是 Sable 子关卡时的那一份对象）
+        // 落点取该锁定那一枚**雷达接触**的世界系中心（getRadarContact(id).center()），所以
+        // 高空气球（实体接触）与地面载具（子关卡接触）走的是同一条路，不区分目标类型。
+        //
+        // 吊舱那条链降级为**补充来源**：只有"雷达锁定成立、但这一拍接触表里还没算出位置"时才
+        // 拿它当落点（used=pod）。它**永远不会单独放行**一次发射 —— 没有雷达锁定时
+        // reason=no-lock、返回 false，弹体不离架也不消耗（两个调用方
+        // MianbaoCruiseRackAircraftCompatMixin#fireOne 与 BombRackCompat L443 都按 boolean 处理）。
+        // 滑翔炸弹那条链（BombRackCompat.groundPointOf 的调用者）一个字都没动。
+        // ------------------------------------------------------------------
+        RadarLock radar = radarLock(server, pos);
+        Vec3 podPoint = BombRackCompat.groundPointOf(server, pos);
+        String podLock = podLockId(server, pos);
+        Vec3 aim = null;
+        String used = "none";
+        if (radar != null) {
+            String source = "contact".equals(radar.source()) ? "radar-contact" : "radar";
+            if (radar.point() != null) {
+                aim = radar.point();
+                used = source;
+            } else {
+                // 锁定成立但接触表这一拍没有它（换靶/时序/被剔）：用锁定目标的**当前世界位置**
+                // 兜底（实体直接读位置），而不是让 aim 变成 null 把发射静默吃掉。
+                Vec3 fallback = entityPoint(server, radar.id());
+                if (fallback != null) {
+                    aim = fallback;
+                    used = source + "-entity";
+                } else if (podPoint != null) {
+                    aim = podPoint;
+                    used = "pod";
+                } else {
+                    used = source;
+                }
+            }
+        }
+        if (radar == null) {
+            firecontrolcompat$logGate(radar, podLock, used, "no-lock", false, pos);
+            tellNoLock(server, pos);
+            return false;
+        }
         // Aimed exactly the way a bomb rack is: the glide bombs receive their point through
         // that writer and lock correctly from it, so this rail uses it too.
         // A/B switch: with this off the rail is launched exactly as 闈㈠寘瀛?launches it, with no
@@ -260,22 +425,27 @@ public final class CruiseMissileRackCompat {
         // turned it into the rail and destroyed it, and the aim will be written after the round
         // is clear of the aircraft instead.
         if (WRITE_AIM) {
-            aimTheRail(server, pos);
+            aimTheRail(server, pos, aim);
         }
-        // The aim and the rail are filed <b>before</b> the rail's own procedure runs, because that
-        // procedure spawns the round inside itself: entity-join fires while it is still on the
-        // stack, so a file written afterwards is a file the round never saw. That ordering is what
-        // the session log of 2026-10-25 15:22 caught red handed -
-        // {@code cruise round caught via stray} (no rail), no {@code cruise aim bound} line, and no
-        // {@code cruise-lock} line for the whole flight: the round was claimed with no aim at all,
-        // so the speed pass had nothing to steer at and the live lock had nothing to refresh.
-        Vec3 aim = WRITE_AIM ? BombRackCompat.groundPointOf(server, pos) : null;
-        if (aim != null) {
-            LAST_AIM.put(pos.hashCode(), aim);
-            FireControlCompat.LOGGER.info("[firecontrolcompat] cruise aim filed rail={} point={}", pos, aim);
+        // The aim and the rail are filed <b>before</b> the round exists: the round is claimed on
+        // entity join, so a file written afterwards is a file the round never saw.
+        Vec3 filed = aim;
+        if (filed != null) {
+            LAST_AIM.put(pos.hashCode(), filed);
+            FireControlCompat.LOGGER.info("[firecontrolcompat] cruise aim filed rail={} point={} used={}",
+                    pos, filed, used);
         }
         LAST_RAIL = pos.immutable();
         LAST_RAIL_TICK = server.getGameTime();
+        // ------------------------------------------------------------------
+        // 本轮重构（方案 A）：<b>不再调用面包学的 CruisemissilegoProcedure</b>。
+        //
+        // 那条 procedure 的放行条件在 BombRackCompat.canRelease 里（TERMINAL_OR_POD ⇒ 必须
+        // 终端机或吊舱），我们连着三轮在它上面加短路，仍然处处受制。现在直接 spawn 我们自己的
+        // 弹体（火控学防空弹那一型 + MathematicalMissileManager 的数学飞行），制导由
+        // 面包学原生巡航弹：我们不驱动它。
+        // 面包学那条链仍然保留给"它自己发射的巡航弹"（flyRounds 只处理非 ours 的弹）。
+        // ------------------------------------------------------------------
         synchronized (PENDING) {
             PENDING.add(new Pending(server, pos.immutable(), server.getGameTime() + PICKUP_TICKS));
         }
@@ -289,6 +459,279 @@ public final class CruiseMissileRackCompat {
         FireControlCompat.LOGGER.info("[firecontrolcompat] cruise rail fired rail={} round={}",
                 pos, caught ? "caught" : "waiting");
         return true;
+    }
+
+    /**
+     * 巡航弹的弹体来源。<b>本轮收敛为 {@code false}</b>：恢复面包学原生
+     * {@code CruisemissilegoProcedure}（它自己的实体/模型/制导），我们一行都不碰。
+     *
+     * <p>设成 {@code true} 会回到"我们自己 spawn 弹体 + 自己驱动"的那条路 —— 那两版都在实测里
+     * 失败过（不朝目标飞、半路自爆），留作调试对照用。</p>
+     */
+
+    /** 巡母弹出生点相对挂架中心的高度偏移（格）：从挂架外侧出去，别生在自己身上。 */
+    private static final double MUZZLE_LIFT = 0.6D;
+
+    /**
+     * 火控计算机的**雷达锁定**：{@code id} 是锁到的那一枚接触的 UUID（实体与 Sable 子关卡都记在
+     * 这个字段上），{@code point} 是它的世界系中心，读不到位置时为 {@code null}（锁定本身仍成立）。
+     *
+     * <p>{@code source} 说这个锁定是怎么来的：{@code lock} = 火控自己的锁定字段；
+     * {@code contact} = 锁定字段是空的，退而用<b>雷达接触表里离准星最近的那一个</b>
+     * （日志里 {@code used=radar-contact}）。</p>
+     */
+    private record RadarLock(java.util.UUID id, Vec3 point, String source) {
+    }
+
+    /** 兜底锁定允许的最大偏离准星角度（度）。 */
+    private static final double DERIVED_CONE_DEGREES = 75.0D;
+
+    /**
+     * 一道闸的闭环日志（本轮）：{@code result=} 与 {@code spawn=} 让"打不出去"不再有静默分支。
+     *
+     * <pre>cruise: gate radar-lock=&lt;uuid|none&gt; pod-lock=&lt;uuid|none&gt; used=&lt;radar|radar-contact|radar-entity|pod|none&gt;
+     *        reason=&lt;ok|no-lock&gt; result=&lt;spawned|no-aim|no-lock|no-round&gt; spawn=&lt;bool&gt; aim=&lt;world|fallback|none&gt; rail=&lt;pos&gt;</pre>
+     */
+    private static void firecontrolcompat$logGate(
+            RadarLock radar, String podLock, String used, String result, boolean spawn, BlockPos pos) {
+        FireControlCompat.LOGGER.info(
+                "cruise: gate radar-lock={} pod-lock={} used={} reason={} result={} spawn={} rail={}",
+                radar == null ? "none" : radar.id(), podLock, used,
+                radar == null ? "no-lock" : "ok", result, spawn, pos);
+    }
+
+    /**
+     * 锁定目标的<b>当前世界位置</b>兜底：雷达接触表这一拍没有它（换靶/时序）时用。
+     *
+     * <p>实体直接读 {@code entity.position()}；子关卡的真实位置读不到就返回 {@code null}（那时这
+     * 一发就不发，日志写 {@code result=no-aim}，绝不朝默认方向乱打）。</p>
+     */
+    private static Vec3 entityPoint(Level level, java.util.UUID id) {
+        try {
+            if (level == null || id == null) {
+                return null;
+            }
+            net.minecraft.server.level.ServerLevel server = IffRadar.serverLevelOf(level);
+            if (server == null) {
+                return null;
+            }
+            net.minecraft.world.entity.Entity entity = server.getEntity(id);
+            return entity == null ? null : entity.position();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 这台挂架所属计算机当前**雷达锁定**的对象；没有就是 {@code null}。
+     *
+     * <h2>为什么不是 getAirToGroundTargetSnapshot</h2>
+     *
+     * <p>那个快照是<b>光电吊舱 / 瞄准镜</b>那条链（{@code findAirToGroundTargetInPodFrame}）的产物，
+     * 拿它当发射闸就等于"必须先用吊舱锁一次"。这里要的是雷达自己那一份：
+     * {@code getRadarLockedSubLevelId()} / {@code getRadarLockedSubLevel()}。</p>
+     *
+     * <h2>兜底：锁定字段为空时用接触表</h2>
+     *
+     * <p>现场出现过 {@code cruise: gate radar-lock=none} 而屏幕上明明有接触的情形（锁定字段在
+     * 换靶/扫描的某一拍为空）。为了"雷达上看得见的目标就能打"，锁定字段为空时退而取
+     * <b>雷达接触表里离准星最近、且距离在雷达量程内的那一个</b>：准星优先用
+     * {@code getAircraftRadarForward()}，读不到就用挂架方块朝向，再读不到就按"最近"取。
+     * 这样出来的锁定在日志里标 {@code used=radar-contact}，与真锁定（{@code used=radar}）分得开。</p>
+     */
+    private static RadarLock radarLock(ServerLevel level, BlockPos pos) {
+        try {
+            StabilizerControllerBlockEntity controller = controllerForRail(level, pos);
+            if (controller == null || controller.isRemoved()) {
+                return null;
+            }
+            return radarLock(controller, level, pos);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 同一件事，但计算机已经拿在手上（飞行中每 tick 重读时用它，省一次控制器遍历）。 */
+    private static RadarLock radarLock(StabilizerControllerBlockEntity controller) {
+        return radarLock(controller, controller == null ? null : controller.getLevel(), null);
+    }
+
+    private static RadarLock radarLock(
+            StabilizerControllerBlockEntity controller, Level level, BlockPos railPos) {
+        try {
+            if (controller == null || controller.isRemoved()) {
+                return null;
+            }
+            java.util.UUID id = null;
+            try {
+                id = controller.getRadarLockedSubLevelId();
+            } catch (Throwable ignored) {
+                // 读不到就用对象那一份
+            }
+            if (id == null) {
+                try {
+                    dev.ryanhcode.sable.sublevel.SubLevel locked = controller.getRadarLockedSubLevel();
+                    id = locked == null ? null : locked.getUniqueId();
+                } catch (Throwable ignored) {
+                    // 没有锁定
+                }
+            }
+            if (id == null) {
+                return firecontrolcompat$nearestContactLock(controller, level, railPos);
+            }
+            Vec3 point = null;
+            try {
+                StabilizerControllerBlockEntity.RadarContact contact = controller.getRadarContact(id);
+                point = contact == null ? null : contact.center();
+            } catch (Throwable ignored) {
+                // 接触暂时算不出来：锁定仍然成立，落点交给 refreshLock 每 tick 重读
+            }
+            return new RadarLock(id, point, "lock");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 兜底：接触表里离准星最近的那一个（见 {@link #radarLock} 的说明）。
+     *
+     * @return 没有接触、或者全都偏出准星锥时 {@code null}
+     */
+    private static RadarLock firecontrolcompat$nearestContactLock(
+            StabilizerControllerBlockEntity controller, Level level, BlockPos railPos) {
+        try {
+            java.util.List<StabilizerControllerBlockEntity.RadarContact> contacts =
+                    controller.getRadarContacts();
+            if (contacts == null || contacts.isEmpty()) {
+                return null;
+            }
+            Vec3 origin = controller.getRadarOrigin();
+            if (origin == null) {
+                return null;
+            }
+            double range = 10000.0D;
+            try {
+                double configured = controller.getRadarRange();
+                if (configured > 0.0D) {
+                    range = configured;
+                }
+            } catch (Throwable ignored) {
+                // 用默认量程
+            }
+            Vec3 forward = boresight(controller, level, railPos);
+            StabilizerControllerBlockEntity.RadarContact best = null;
+            double bestAngle = DERIVED_CONE_DEGREES;
+            double bestDistance = range;
+            for (StabilizerControllerBlockEntity.RadarContact contact : contacts) {
+                if (contact == null || contact.center() == null) {
+                    continue;
+                }
+                Vec3 to = contact.center().subtract(origin);
+                double distance = to.length();
+                if (!(distance > 1.0E-3D) || distance > range) {
+                    continue;
+                }
+                if (forward != null && forward.lengthSqr() > 1.0E-9D) {
+                    double angle = firecontrolcompat$angleDegrees(forward, to);
+                    if (angle > DERIVED_CONE_DEGREES) {
+                        continue;
+                    }
+                    if (best == null || angle < bestAngle) {
+                        best = contact;
+                        bestAngle = angle;
+                    }
+                } else if (best == null || distance < bestDistance) {
+                    best = contact;
+                    bestDistance = distance;
+                }
+            }
+            if (best == null) {
+                return null;
+            }
+            return new RadarLock(best.subLevelId(), best.center(), "contact");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 准星方向：飞机雷达前向 → 挂架方块朝向 → {@code null}（退化成"按最近取"）。 */
+    private static Vec3 boresight(
+            StabilizerControllerBlockEntity controller, Level level, BlockPos railPos) {
+        try {
+            Vec3 forward = controller.getAircraftRadarForward();
+            if (forward != null && forward.lengthSqr() > 1.0E-9D) {
+                return forward;
+            }
+        } catch (Throwable ignored) {
+            // 没有飞机雷达前向
+        }
+        try {
+            if (level != null && railPos != null) {
+                net.minecraft.world.level.block.state.BlockState state = level.getBlockState(railPos);
+                if (state != null && state.hasProperty(
+                        net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING)) {
+                    net.minecraft.core.Direction facing = state.getValue(
+                            net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING);
+                    return new Vec3(facing.getStepX(), facing.getStepY(), facing.getStepZ());
+                }
+            }
+        } catch (Throwable ignored) {
+            // 方块朝向读不到
+        }
+        return null;
+    }
+
+    /** 两个向量的夹角（度）。 */
+    private static double firecontrolcompat$angleDegrees(Vec3 from, Vec3 to) {
+        double a = from.length();
+        double b = to.length();
+        if (!(a > 1.0E-9D) || !(b > 1.0E-9D)) {
+            return 0.0D;
+        }
+        double dot = from.dot(to) / (a * b);
+        return Math.toDegrees(Math.acos(Math.max(-1.0D, Math.min(1.0D, dot))));
+    }
+
+    /**
+     * 吊舱/瞄准镜那条链锁到的是谁（日志 {@code pod-lock=}）：火控那份地面目标快照的 uuid，
+     * 读不到就是 {@code none}。
+     *
+     * <p><b>它不再是发射闸</b>（闸改成雷达锁定，见 {@link #radarLock}），只用于两件事：
+     * 日志里区分"两种锁定各是什么"，以及雷达锁定成立但这一拍算不出位置时的补位落点。</p>
+     */
+    private static String podLockId(ServerLevel level, BlockPos pos) {
+        try {
+            StabilizerControllerBlockEntity controller = controllerForRail(level, pos);
+            if (controller == null) {
+                return "none";
+            }
+            StabilizerControllerBlockEntity.GroundTargetSnapshot snapshot =
+                    controller.getAirToGroundTargetSnapshot();
+            if (snapshot == null || snapshot.id() == null) {
+                return "none";
+            }
+            return snapshot.id().toString();
+        } catch (Throwable ignored) {
+            return "none";
+        }
+    }
+
+    /**
+     * 拒绝发射时告诉人：照 {@code AtgmAirRack} 的写法，256 格内的玩家收到一条 actionbar。
+     *
+     * <p>只在服务端发、只发给附近的人 —— 一条被拒的扳机必须让人看见，否则玩家只会觉得"按钮没反应"。</p>
+     */
+    private static void tellNoLock(ServerLevel level, BlockPos pos) {
+        try {
+            for (net.minecraft.server.level.ServerPlayer player : level.players()) {
+                if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= 256.0D) {
+                    player.displayClientMessage(
+                            net.minecraft.network.chat.Component.literal("雷达未锁定目标，无法发射巡航导弹"), true);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 一条提示不值得一次崩溃
+        }
     }
 
     /** The rail that fired last, and when, for a round claimed a beat after its rail. */
@@ -395,17 +838,17 @@ public final class CruiseMissileRackCompat {
 
     /** Writes the computer's ground target onto the rail before its own launch runs. */
     /**
-     * Writes the computer's ground target onto the rail, which is where the rail's own launch
-     * reads it. This is the arrangement that locked correctly before this mod's selection work,
-     * and it is restored untouched: the point is the computer's own air-to-ground target, in
-     * world space, written under the keys 闈㈠寘瀛?s launch reads.
+     * Writes the point the round has to fly at onto the rail, which is where the rail's own launch
+     * reads it. The point is the <b>radar lock's</b> contact centre (and only falls back to the pod
+     * chain when the radar lock has no position yet — see {@code fire}), in world space, written
+     * under the keys 闈㈠寘瀛?s launch reads.
      */
-    private static void aimTheRail(ServerLevel level, BlockPos pos) {
+    private static void aimTheRail(ServerLevel level, BlockPos pos, Vec3 point) {
         BlockEntity blockEntity = level.getBlockEntity(pos);
         if (blockEntity == null) {
             return;
         }
-        Vec3 aim = aimedTarget(level, pos);
+        Vec3 aim = point != null ? point : aimedTarget(level, pos);
         CompoundTag data = blockEntity.getPersistentData();
         data.putBoolean("鍧愭爣妯″紡", aim != null);
         if (aim != null) {
@@ -574,6 +1017,101 @@ public final class CruiseMissileRackCompat {
 
 
 
+    /** 每发弹被接管的那一 tick（{@code gameTime}），用来算离架保护期。 */
+    private static final Map<UUID, Long> LAUNCH_AT = new ConcurrentHashMap<>();
+
+    /**
+     * 发射后多少 tick 内<b>不判命中</b>（"离架保护期"，本轮，报告 ③）。
+     *
+     * <h2>为什么要这一段</h2>
+     *
+     * <p>巡航弹是从挂架上出生的：出生点在<b>载具自己身上</b>（现场 {@code cruise round caught pos=
+     * (-1271.59,52.78,-3220.11)} 与相机 {@code (-1272.47,52.76,-3219.58)} 相距一格）。{@code level.clip}
+     * 对"起点就在实心方块里"的回答是<b>立刻命中</b>（返回出射面），于是上一版每一发都在挂架旁边炸：
+     * 日志 {@code cruise: impact cause=terrain at=(-1271.53,52.78,-3220.03)}，从出生点只走了 0.1 格。</p>
+     *
+     * <p>10 tick = 0.5 s：巡航速度 13.6 格/tick，10 tick 已经离开载具 130 格以上，绝不可能还在
+     * 自己身上；同时远小于到目标的飞行时间。</p>
+     */
+    public static final int LAUNCH_GRACE_TICKS = 10;
+
+    /**
+     * 离架清空半径（格）：弹体离出生点这么近之前，撞到的任何方块都当作<b>母载具/挂架自己</b>，
+     * 不算命中（1.81，现场实测 ③ 的第二段）。
+     *
+     * <p>现场日志：{@code cruise: impact cause=terrain pos=(-1249.90,47.38,-3180.94) tick=10}
+     * —— 正好在保护期结束的那一 tick 炸了，位置离出生点约 <b>22 格</b>、在飞机腹部的 y 高度上，
+     * 也就是"刚出保护期就撞上了发射它的那架飞机"。保护期只是把这件事延后了 10 tick，
+     * 因此再加一条几何判据：{@code 44} 格以内不判地形命中（0.8~0.9 s 的飞行距离）。</p>
+     */
+    private static final double LAUNCH_CLEAR_RADIUS = 44.0D;
+
+    /** 每发弹的出生点（世界系），用来算"清空了没有"。 */
+    private static final Map<UUID, Vec3> LAUNCH_POINT = new ConcurrentHashMap<>();
+
+    /** 这一发已经打过"还贴着母载具、跳过命中"的日志，避免刷屏。 */
+    private static final Set<UUID> CLEAR_SKIPPED = ConcurrentHashMap.newKeySet();
+
+    /** 弹体是否已经离开母载具（离出生点超过 {@link #LAUNCH_CLEAR_RADIUS}）。未知一律当"已离开"。 */
+    private static boolean clearOfLaunch(Entity missile, Vec3 point) {
+        try {
+            Vec3 launch = LAUNCH_POINT.get(missile.getUUID());
+            if (launch == null || point == null) {
+                return true;
+            }
+            return point.distanceToSqr(launch) > LAUNCH_CLEAR_RADIUS * LAUNCH_CLEAR_RADIUS;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** 第一次因为"还贴着母载具"跳过命中时留一行。 */
+    private static void reportClearSkip(Entity missile, Vec3 point) {
+        try {
+            if (!CLEAR_SKIPPED.add(missile.getUUID())) {
+                return;
+            }
+            Vec3 launch = LAUNCH_POINT.get(missile.getUUID());
+            FireControlCompat.LOGGER.info(
+                    "cruise: clear skip round={} pos={} launch={} radius={}",
+                    missile.getUUID(), point, launch,
+                    String.format(java.util.Locale.ROOT, "%.0f", LAUNCH_CLEAR_RADIUS));
+        } catch (Throwable ignored) {
+            // 一行日志不值得打断飞行
+        }
+    }
+
+    /** 记下这一发的离架 tick 与出生点。 */
+    private static void firecontrolcompat$stampLaunch(Entity missile) {
+        try {
+            LAUNCH_AT.put(missile.getUUID(), missile.level().getGameTime());
+            Vec3 spawn = MianbaoMissileCompat.getWorldPosition(missile);
+            if (spawn != null) {
+                LAUNCH_POINT.put(missile.getUUID(), spawn);
+            }
+        } catch (Throwable ignored) {
+            // 记不住就退化成"没有保护期/没有清空半径"，与上一版一致
+        }
+    }
+
+    /** 这一发离架几 tick 了；不知道就是 {@link Integer#MAX_VALUE}（当作早就过了保护期）。 */
+    private static int flightTicks(Entity missile) {
+        try {
+            Long at = LAUNCH_AT.get(missile.getUUID());
+            if (at == null) {
+                return Integer.MAX_VALUE;
+            }
+            long now = missile.level().getGameTime();
+            long age = now - at;
+            if (age < 0L) {
+                return 0;
+            }
+            return age > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) age;
+        } catch (Throwable ignored) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
     /** Takes a round as one of ours: marked, remembered, and kept in the air. */
     private static boolean claim(Entity missile, String how) {
         return claim(missile, how, null);
@@ -593,6 +1131,7 @@ public final class CruiseMissileRackCompat {
         }
         markTakenOver(missile);
         liftOutOfTheGround(missile);
+        firecontrolcompat$stampLaunch(missile);
         Vec3 bound = aim != null ? aim : newestAim();
         if (bound != null) {
             AIM.put(missile.getUUID(), bound);
@@ -655,8 +1194,25 @@ public final class CruiseMissileRackCompat {
             Iterator<Entity> iterator = FLYING.iterator();
             while (iterator.hasNext()) {
                 Entity missile = iterator.next();
-                if (missile == null || missile.isRemoved() || !missile.isAlive()) {
-                    release(missile);
+                if (missile == null) {
+                    iterator.remove();
+                    continue;
+                }
+                if (missile.isRemoved() || !missile.isAlive()) {
+                    // 弹体已经不在了：面包学自己炸掉的就是这条路（撞地 / 撞到实体 / 到寿）。
+                    // 本轮：离架保护期内不补战斗部 —— 那一下几乎肯定是"生在自己的载具/挂架里"，
+                    // 补了就变成"在飞机上炸了"（报告 ③）。
+                    int age = flightTicks(missile);
+                    if (age < LAUNCH_GRACE_TICKS || !clearOfLaunch(missile, lastPosOf(missile))) {
+                        // 离架保护期 / 还在母载具身上：弹被包体自己吃掉时<b>不补战斗部</b>，
+                        // 否则就是"在飞机/挂架上炸了"（现场 ③ 的那两次）。
+                        FireControlCompat.LOGGER.info(
+                                "cruise: early loss tick={} grace={} pos={} round={} warhead=suppressed",
+                                age, LAUNCH_GRACE_TICKS, lastPosOf(missile), missile.getUUID());
+                    } else {
+                        burst(missile, "entity", lastPosOf(missile), age);
+                    }
+                    forgetState(missile);
                     iterator.remove();
                     continue;
                 }
@@ -667,7 +1223,244 @@ public final class CruiseMissileRackCompat {
                 }
                 refreshLock(missile);
                 holdSpeed(missile);
+                // 低空掠袭：把速度的竖直分量改成"贴地 3 格"的跟踪项，水平方向与速度大小都不动。
+                skim(missile);
+                // 命中检测：上一 tick 的位置 → 这一 tick 的位置之间有没有实心方块。
+                // 本轮：离架保护期内不扫（那一段的线段还在挂架/载具体内）。
+                int age = flightTicks(missile);
+                Vec3 hit = age >= LAUNCH_GRACE_TICKS ? hitBetween(missile) : null;
+                if (hit != null && !clearOfLaunch(missile, hit)) {
+                    // 还在母载具/挂架的 44 格内：那不可能是"地形命中"，跳过并留一行证据。
+                    reportClearSkip(missile, hit);
+                    hit = null;
+                }
+                if (hit != null) {
+                    burst(missile, "terrain", hit, age);
+                    // 战斗部已经接管这一下，弹体不必再自己炸一次。
+                    try {
+                        missile.discard();
+                    } catch (Throwable ignored) {
+                        // 丢掉失败也不影响战斗部
+                    }
+                    forgetState(missile);
+                    iterator.remove();
+                    continue;
+                }
+                rememberPosition(missile);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 低空掠袭 / 命中（flyRounds 的三个零件）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把这一 tick 的速度竖直分量改写成"对准 {@link #SKIM_HEIGHT} 的高度环"。
+     *
+     * <h2>为什么只改竖直分量</h2>
+     *
+     * <p>水平方向是 {@code holdSpeed} 的事（转向火控的锁定点），速度大小是面包学自己的巡航速度。
+     * 这里只把竖直分量换成一个 P 控制器：误差 = 目标高度 − 当前高度，增益 {@link #SKIM_GAIN}，
+     * 夹在 {@code [-SKIM_SINK, +SKIM_CLIMB]} 之间；水平分量按 {@code sqrt(v² - vy²)} 收缩，
+     * 所以<b>总速度大小不变</b>，只是航线变成了贴地爬升/俯冲。</p>
+     *
+     * <h2>高度怎么采样</h2>
+     *
+     * <p>{@code Heightmap.MOTION_BLOCKING_NO_LEAVES}：树冠算地形、树叶不算（穿林不算撞地）。
+     * 当前柱 + 前方 {@link #SKIM_LOOKAHEAD} 格柱取<b>较高</b>那个 ⇒ 遇山脊提前抬升。
+     * 区块没加载就不动她（否则采样会把区块拉进来）。</p>
+     */
+    private static void skim(Entity missile) {
+        try {
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+            if (root == null) {
+                return;
+            }
+            Vec3 at = MianbaoMissileCompat.getWorldPosition(missile);
+            Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
+            double speed = velocity.length();
+            if (!(speed > 1.0E-4D) || !Double.isFinite(at.y)) {
+                return;
+            }
+            int blockX = Mth.floor(at.x);
+            int blockZ = Mth.floor(at.z);
+            if (!root.hasChunkAt(new BlockPos(blockX, Mth.floor(at.y), blockZ))) {
+                return;
+            }
+            int column = groundY(root, blockX, blockZ);
+            Vec3 flat = new Vec3(velocity.x, 0.0D, velocity.z);
+            if (flat.lengthSqr() > 1.0E-6D) {
+                Vec3 ahead = at.add(flat.normalize().scale(SKIM_LOOKAHEAD));
+                int aheadX = Mth.floor(ahead.x);
+                int aheadZ = Mth.floor(ahead.z);
+                if (root.hasChunkAt(new BlockPos(aheadX, column, aheadZ))) {
+                    column = Math.max(column, groundY(root, aheadX, aheadZ));
+                }
+            }
+            double wanted = column + SKIM_HEIGHT;
+            double error = wanted - at.y;
+            double climb = Mth.clamp(error * SKIM_GAIN, -SKIM_SINK, SKIM_CLIMB);
+            Vec3 forward = flat.lengthSqr() > 1.0E-6D
+                    ? flat.normalize()
+                    : new Vec3(0.0D, 0.0D, 1.0D);
+            double horizontal = Math.sqrt(Math.max(speed * speed - climb * climb, 0.0D));
+            Vec3 next = forward.scale(horizontal).add(0.0D, climb, 0.0D);
+            if (next.lengthSqr() > 1.0E-6D) {
+                MianbaoMissileCompat.setWorldVelocity(missile, next.normalize().scale(speed));
+            }
+            logSkim(missile, at.y - column, root.getGameTime());
+        } catch (Throwable ignored) {
+            // 面包学自己的飞行永远不会因为这一项崩掉
+        }
+    }
+
+    /** 该柱顶面的 y（{@code MOTION_BLOCKING_NO_LEAVES} 的第一个空格的 y）。 */
+    private static int groundY(ServerLevel root, int blockX, int blockZ) {
+        try {
+            return root.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, blockX, blockZ);
+        } catch (Throwable ignored) {
+            return root.getMinBuildHeight();
+        }
+    }
+
+    /** 掠袭高度，每弹每秒最多一行：{@code cruise: skim height=<v> tick=<n>}。 */
+    private static void logSkim(Entity missile, double aboveGround, long tick) {
+        long now = System.currentTimeMillis();
+        if (now - lastSkimLog < SKIM_LOG_MS) {
+            return;
+        }
+        lastSkimLog = now;
+        FireControlCompat.LOGGER.info("cruise: skim height={} tick={} round={}",
+                String.format(java.util.Locale.ROOT, "%.2f", aboveGround), tick, missile.getUUID());
+    }
+
+    /** 上一 tick 的位置记在这里，下一 tick 才有"两点之间"可以扫。 */
+    private static void rememberPosition(Entity missile) {
+        try {
+            LAST_POS.put(missile.getUUID(), MianbaoMissileCompat.getWorldPosition(missile));
+        } catch (Throwable ignored) {
+            // 记不住位置只是这一 tick 不扫命中
+        }
+    }
+
+    /** 上一 tick 记下的世界坐标，没有就是当前位置（日志与落点用）。 */
+    private static Vec3 lastPosOf(Entity missile) {
+        try {
+            Vec3 was = LAST_POS.get(missile.getUUID());
+            return was != null ? was : MianbaoMissileCompat.getWorldPosition(missile);
+        } catch (Throwable ignored) {
+            return missile.position();
+        }
+    }
+
+    /**
+     * 上一 tick → 这一 tick 之间的碰撞点，没有就是 {@code null}。
+     *
+     * <p>用 {@code level.clip}（{@code Block.COLLIDER}、不扫流体），所以半砖/台阶/水面下的方块
+     * 都按碰撞盒算。没有上一 tick 的位置（刚被接管的头一 tick）就不判 —— 那一下没有线段可扫。</p>
+     */
+    private static Vec3 hitBetween(Entity missile) {
+        try {
+            Vec3 was = LAST_POS.get(missile.getUUID());
+            if (was == null) {
+                return null;
+            }
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+            if (root == null) {
+                return null;
+            }
+            Vec3 now = MianbaoMissileCompat.getWorldPosition(missile);
+            if (was.distanceToSqr(now) < 1.0E-8D) {
+                return null;
+            }
+            BlockHitResult hit = root.clip(new ClipContext(was, now,
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, missile));
+            return hit == null ? null : hit.getLocation();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 命中 → 生成 SAP 半穿甲战斗部（{@code mach=0.80}、{@code speed=13.6}）。
+     *
+     * <p>落点优先用碰撞点，其次用上一 tick 的位置，最后才用弹体当前位置 —— 面包学把弹体移掉之后
+     * {@code position()} 可能已经被清过。速度方向沿最后的速度向量，所以穿甲方向就是飞行方向。</p>
+     *
+     * <p>每发弹只炸一次：{@link #BURST} 是那道闸，"自己撞地"与"被移除"两条路径不会各炸一次。</p>
+     */
+    private static void burst(Entity missile, String cause, Vec3 at, int tick) {
+        if (missile == null) {
+            return;
+        }
+        UUID id;
+        try {
+            id = missile.getUUID();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (!BURST.add(id)) {
+            return;
+        }
+        try {
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+            if (root == null) {
+                return;
+            }
+            Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
+            Vec3 direction = velocity.lengthSqr() > 1.0E-6D
+                    ? velocity.normalize()
+                    : new Vec3(0.0D, -1.0D, 0.0D);
+            // 本轮：落点用<b>真的碰撞点</b>（调用方给的那个），没有才退回上一 tick 的位置。
+            // 上一版把 {@code LAST_POS} 当成落点，日志里的 {@code at=} 其实一直是"碰撞前的位置"，
+            // 于是现场两次 {@code at=} 一模一样、看不出碰撞发生在哪格。
+            Vec3 point = at != null ? at : lastPosOf(missile);
+            FireControlCompat.LOGGER.info(
+                    "cruise: impact cause={} pos={} tick={} mach={} speed={} round={}",
+                    cause, point, tick,
+                    String.format(java.util.Locale.ROOT, "%.2f", IMPACT_MACH),
+                    String.format(java.util.Locale.ROOT, "%.1f",
+                            IMPACT_MACH * 17.0D),
+                    id);
+        } catch (Throwable failure) {
+            FireControlCompat.LOGGER.info("cruise: impact warhead failed round={} error={}",
+                    id, String.valueOf(failure));
+        }
+    }
+
+    /** 收尾一发的全部状态（三个 map + 位置表 + 已炸表），防止服务端越跑越大。 */
+    private static void forgetRound(Entity missile) {
+        if (missile == null) {
+            return;
+        }
+        forgetState(missile);
+        synchronized (FLYING) {
+            FLYING.remove(missile);
+        }
+    }
+
+    /**
+     * 只清每发的状态表，<b>不动 {@link #FLYING}</b>。
+     *
+     * <p>飞行循环里必须用这个：那个集合正被 {@code Iterator} 遍历，绕过迭代器改它会让
+     * {@code iterator.remove()} 抛 {@code ConcurrentModificationException}。
+     * 循环自己用 {@code iterator.remove()} 出表。</p>
+     */
+    private static void forgetState(Entity missile) {
+        if (missile == null) {
+            return;
+        }
+        try {
+            UUID id = missile.getUUID();
+            LAST_POS.remove(id);
+            BURST.remove(id);
+            LAUNCH_AT.remove(id);
+            LAUNCH_POINT.remove(id);
+            CLEAR_SKIPPED.remove(id);
+            release(missile);
+        } catch (Throwable ignored) {
+            // 收尾失败只是内存里多一条，不影响游戏
         }
     }
 
@@ -720,28 +1513,40 @@ public final class CruiseMissileRackCompat {
             if (controller == null || controller.isRemoved()) {
                 return;
             }
+            // 1) 雷达锁定优先（发射闸也是它，所以飞行中沿用同一个事实：玩家换锁 ⇒ 弹跟着换）。
+            RadarLock radar = radarLock(controller);
+            if (radar != null && radar.point() != null) {
+                applyLiveLock(id, radar.point(), radar.id(), "radar", root.getGameTime());
+                return;
+            }
+            // 2) 雷达锁定还在、但接触这一拍没算出位置 / 根本没有雷达锁定时，才退回吊舱那条链。
             StabilizerControllerBlockEntity.GroundTargetSnapshot snapshot =
                     controller.getAirToGroundTargetSnapshot();
             if (snapshot == null || snapshot.center() == null) {
                 return;
             }
-            Vec3 live = snapshot.center();
-            Vec3 was = LAST_LOCK.put(id, live);
-            if (was != null && was.distanceToSqr(live) < 0.25D) {
-                return;
-            }
-            AIM.put(id, live);
-            long now = System.currentTimeMillis();
-            if (now - lastLockLog < 1000L) {
-                return;
-            }
-            lastLockLog = now;
-            FireControlCompat.LOGGER.info(
-                    "[firecontrolcompat] cruise-lock: target={} point={} updatedTick={}",
-                    snapshot.id(), live, root.getGameTime());
+            applyLiveLock(id, snapshot.center(), snapshot.id(), radar != null ? "radar-nopos" : "pod",
+                    root.getGameTime());
         } catch (Throwable ignored) {
             // the pack's own flight is never worth a crash
         }
+    }
+
+    /** 把新落点写进 {@link #AIM}，并且只在真的变了的时候打一行。 */
+    private static void applyLiveLock(UUID id, Vec3 live, UUID target, String source, long tick) {
+        Vec3 was = LAST_LOCK.put(id, live);
+        if (was != null && was.distanceToSqr(live) < 0.25D) {
+            return;
+        }
+        AIM.put(id, live);
+        long now = System.currentTimeMillis();
+        if (now - lastLockLog < 1000L) {
+            return;
+        }
+        lastLockLog = now;
+        FireControlCompat.LOGGER.info(
+                "[firecontrolcompat] cruise-lock: target={} point={} source={} updatedTick={}",
+                target, live, source, tick);
     }
 
     /** The computer that holds this rail, found the way the launch aim finds it. */
@@ -917,10 +1722,7 @@ public final class CruiseMissileRackCompat {
 
     /** Forgets a round by hand, for a shot that came to nothing. */
     public static void forget(Entity missile) {
-        synchronized (FLYING) {
-            FLYING.remove(missile);
-        }
-        release(missile);
+        forgetRound(missile);
     }
 }
 

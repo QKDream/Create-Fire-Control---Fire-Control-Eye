@@ -181,7 +181,7 @@ public final class AmmoLoadingCompat {
     public static int capacityGuess(Level level, BlockPos pos) {
         BlockState state = SubLevelPositions.blockState(level, pos);
         ResourceLocation id = state == null ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        String path = id == null ? "" : id.getPath().toLowerCase(Locale.ROOT);
+        String path = BeamMissileCompat.normalizeId(id == null ? "" : id.getPath());
         if (path.contains("rack")) {
             return 1;
         }

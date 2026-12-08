@@ -12,6 +12,8 @@ import java.util.UUID;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import org.joml.Vector3f;
@@ -22,64 +24,60 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * The radar HUD overlay, reduced to the one thing fire control does not draw itself.
+ * The radar HUD overlay: <b>exactly one</b> side draws the picture, and this class says which.
  *
- * <h2>What was removed, and why (2026-10-26, task 4)</h2>
+ * <h2>The rule (2026-10-26, re-stated for the 1.80 display fix)</h2>
  *
- * <p>This mixin used to draw the whole track-while-scan picture: a four-corner bracket on every
- * contact, a closed square plus selection bars on the locked one, and a dot on a distant one. It was
- * written on the belief that fire control's own {@code renderWorldFrames} was unreachable in first
- * person - which was true for the pass <b>that</b> version of the mod called, but the pack has its
- * own drawing for exactly these contacts:</p>
+ * <p>{@code RadarHudRenderer#render} only draws contacts inside its own guard - aircraft radar, a
+ * scoped sight, or any camera but the first-person one
+ * ({@code RadarHudRenderer#renderWorldFrames :635-682, 0.9.4}). A gunner sitting at a computer in
+ * the <b>unscoped first-person</b> camera therefore gets <b>no frames at all</b> - which is the
+ * normal way an operator sits.</p>
  *
- * <pre>RadarHudRenderer#renderWorldFrames (:635-682, 0.9.4)
- *   else branch (ground radar):
- *     for each ClientRadarState.Contact
- *       locked  -&gt; CannonLeadHud.render + TargetLockFrame.render(.., Style.GROUND_RADAR, amber)
- *       other   -&gt; TargetLockFrame.renderRadarContact(.., -798041913)</pre>
+ * <p>So the picture is drawn by whichever side has one:</p>
+ * <ul>
+ *   <li>the pack draws (scoped / third person / aircraft radar) ⇒ <b>we draw nothing</b> but the
+ *       lead arrow, because a second frame would sit a few pixels off the pack's;</li>
+ *   <li>the pack draws nothing (first person, unscoped) ⇒ <b>we draw</b> one mark per contact plus
+ *       the lock frame, so a track that exists on the server is never invisible
+ *       (报告 ⑤-B：「地面 TWS 看不到」).</li>
+ * </ul>
  *
- * <p>so in third person or through the scope the gunner saw two frames on one track: the pack's and
- * ours, at slightly different sizes. The report is the user's own words - the lock frame overlaps.</p>
+ * <p>The drawing is the one removed on 2026-10-26 and preserved in
+ * {@code _bak_src/task4_tws_20261026_223328/FireControlCompatRadarTwsMixin.java}; it is restored
+ * here behind the "the pack draws nothing" gate, so it can never double a pack frame.</p>
  *
- * <p>Ours is therefore gone. The pack's is the only frame, which also means the <b>contact list</b>
- * it draws from is the only source: a mathematical round is a {@code RadarContact} on the server
- * (this mod appends it, see {@code CompatScanner#appendMathRadarContacts}), it travels to the client
- * in the pack's own payload and lands in {@code ClientRadarState.getContacts()} like any other
- * track - so the pack's drawer frames it with no help from here. Nothing has to be re-fed.</p>
+ * <p>Every state change prints</p>
  *
- * <h2>What is kept</h2>
+ * <pre>tws: source=&lt;pack|ours&gt; contacts=&lt;n&gt; groundContacts=&lt;n&gt; drawn=&lt;n&gt;
+ *      aircraft=&lt;bool&gt; scoped=&lt;bool&gt; first-person=&lt;bool&gt; reason=&lt;..&gt;</pre>
  *
- * <p>The lead arrow. It is this mod's own designation aid ({@link LeadArrowRenderer}, driven by
- * {@code stabilizedContactVelocity}) and the pack's {@code CannonLeadHud} is drawn only inside
- * {@code renderWorldFrames} - i.e. never in the unscoped <b>first person</b> camera, which is how a
- * gunner sits at a computer. So the arrow is drawn exactly where the pack draws nothing, and
- * suppressed where the pack's own lead marker is on screen. That is the whole rule:
- * <b>one picture, from whichever side has one.</b></p>
- *
- * <p>Every frame says which side drew: {@code radar tws: ours=off pack=&lt;on|off&gt; contacts=..}.</p>
- *
- * <p>The removed drawing is preserved verbatim in
- * {@code _bak_src/task4_tws_20261026_223328/FireControlCompatRadarTwsMixin.java} - restoring it is
- * copying that file back and rebuilding.</p>
+ * <p>{@code groundContacts} is an <b>estimate</b> on the client (flat vertical speed and a short
+ * box); the authoritative count is the server's {@code blind: … ground=<n>}.</p>
  */
 @Mixin(RadarHudRenderer.class)
 public abstract class FireControlCompatRadarTwsMixin {
+
+    /** The pack's radar-contact green and lock amber, as literals. */
+    @Unique
+    private static final int CONTACT_GREEN = -798041913;
+
+    @Unique
+    private static final int LOCK_AMBER = -151734170;
 
     @Inject(method = "render", at = @At("RETURN"), require = 0)
     private static void firecontrolcompat$twsOverlay(RenderGuiEvent.Post event, CallbackInfo ci) {
         try {
             firecontrolcompat$drawTws(event);
         } catch (Throwable failure) {
-            firecontrolcompat$reportTws(0, 0, false, "exception:" + failure);
+            firecontrolcompat$reportTws(0, 0, 0, true, "exception:" + failure);
         }
     }
 
     /**
      * Whether fire control is drawing the radar frames this frame.
      *
-     * <p>Mirrors the condition in {@code RadarHudRenderer#render} :54 exactly - aircraft radar, a
-     * scoped sight, or any camera but the first-person one. Inside that condition the pack draws
-     * every contact and the lock; outside it draws nothing at all.</p>
+     * <p>Mirrors the condition in {@code RadarHudRenderer#render} :54 exactly.</p>
      */
     @Unique
     private static boolean firecontrolcompat$packDrawsFrames(Minecraft minecraft) {
@@ -89,14 +87,12 @@ public abstract class FireControlCompatRadarTwsMixin {
                     || minecraft.options.getCameraType() != net.minecraft.client.CameraType.FIRST_PERSON;
         } catch (Throwable ignored) {
             // Unreadable state: assume the pack is drawing, because a missing frame is recoverable
-            // with a camera change and a duplicate frame is the defect being fixed.
+            // with a camera change and a duplicate frame is the defect an earlier round removed.
             return true;
         }
     }
 
-    /**
-     * Draws the lead arrow when - and only when - fire control is not drawing its own.
-     */
+    /** Draws when - and only when - fire control's own frames are not on screen. */
     @Unique
     private static void firecontrolcompat$drawTws(RenderGuiEvent.Post event) {
         Minecraft minecraft = Minecraft.getInstance();
@@ -109,35 +105,88 @@ public abstract class FireControlCompatRadarTwsMixin {
         }
         List<ClientRadarState.Contact> contacts = ClientRadarState.getContacts();
         if (contacts == null) {
-            firecontrolcompat$reportTws(0, 0, false, "no-contact-table");
+            firecontrolcompat$reportTws(0, 0, 0, true, "no-contact-table");
             return;
         }
-        boolean packFrames = firecontrolcompat$packDrawsFrames(minecraft);
-        if (packFrames) {
+        int groundContacts = firecontrolcompat$groundCount(contacts);
+        if (firecontrolcompat$packDrawsFrames(minecraft)) {
             // The pack's TargetLockFrame / CannonLeadHud own the picture; ours would be a duplicate
-            // drawn a few pixels off, which is the overlap this round removed.
-            firecontrolcompat$reportTws(contacts.size(), 0, true, "pack-owns-frames");
+            // drawn a few pixels off, which is the overlap the 2026-10-26 round removed.
+            firecontrolcompat$reportTws(contacts.size(), 0, groundContacts, true, "pack-owns-frames");
             return;
         }
         GuiGraphics graphics = event.getGuiGraphics();
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
+        int drawn = firecontrolcompat$drawOwnFrames(graphics, minecraft, partialTick, contacts);
+        firecontrolcompat$reportTws(contacts.size(), drawn, groundContacts, false,
+                drawn > 0 ? "ours-pack-draws-nothing" : "no-contacts");
+    }
+
+    /**
+     * One mark per contact - the drawing removed on 2026-10-26, restored behind the gate.
+     *
+     * @return how many contacts were drawn on screen
+     */
+    @Unique
+    private static int firecontrolcompat$drawOwnFrames(
+            GuiGraphics graphics, Minecraft minecraft, float partialTick,
+            List<ClientRadarState.Contact> contacts) {
+        int width = graphics.guiWidth();
+        int height = graphics.guiHeight();
         UUID locked = ClientRadarState.getLockedTarget();
-        if (locked == null) {
-            firecontrolcompat$reportTws(contacts.size(), 0, false, "pack-off-no-lock");
-            return;
-        }
-        int arrows = 0;
+        int drawn = 0;
+        ClientRadarState.Contact lockedContact = null;
         for (ClientRadarState.Contact contact : contacts) {
-            if (contact == null || !locked.equals(contact.id())) {
+            if (contact == null) {
                 continue;
             }
-            if (firecontrolcompat$groundLeadArrow(graphics, minecraft, partialTick, contact)) {
-                arrows++;
+            int[] point = firecontrolcompat$project(
+                    minecraft, contact.center(), width, height, partialTick);
+            if (point == null) {
+                continue;
             }
-            break;
+            int half = firecontrolcompat$halfSize(minecraft, contact, height, partialTick);
+            boolean isLocked = locked != null && locked.equals(contact.id());
+            if (isLocked) {
+                firecontrolcompat$connectedSquare(graphics, point[0], point[1], half, LOCK_AMBER, 2);
+                firecontrolcompat$selectionBars(graphics, point[0], point[1], half, LOCK_AMBER);
+                lockedContact = contact;
+            } else {
+                firecontrolcompat$cornerSquare(graphics, point[0], point[1], half, CONTACT_GREEN, 2);
+                firecontrolcompat$contactDot(graphics, point[0], point[1], CONTACT_GREEN);
+            }
+            drawn++;
         }
-        firecontrolcompat$reportTws(contacts.size(), arrows, false,
-                arrows > 0 ? "lead-arrow" : "pack-off-no-velocity");
+        if (lockedContact != null) {
+            firecontrolcompat$groundLeadArrow(graphics, minecraft, partialTick, lockedContact);
+        }
+        return drawn;
+    }
+
+    /**
+     * 客户端能算出的"地面接触"估计值：竖直速度基本为零、包围盒不高（服务端 {@code blind: … ground=}
+     * 才是准的）。用途只有一个 —— 把"有接触但没画"和"根本没有接触"在日志里分开。
+     */
+    @Unique
+    private static int firecontrolcompat$groundCount(List<ClientRadarState.Contact> contacts) {
+        int ground = 0;
+        for (ClientRadarState.Contact contact : contacts) {
+            if (contact == null) {
+                continue;
+            }
+            try {
+                AABB bounds = contact.bounds();
+                Vec3 velocity = contact.velocity();
+                boolean flat = velocity == null || Math.abs(velocity.y) < 0.05D;
+                boolean low = bounds == null || (bounds.maxY - bounds.minY) <= 8.0D;
+                if (flat && low) {
+                    ground++;
+                }
+            } catch (Throwable ignored) {
+                // 一条读不出来不影响计数
+            }
+        }
+        return ground;
     }
 
     /**
@@ -146,30 +195,42 @@ public abstract class FireControlCompatRadarTwsMixin {
      * <p>The stamp is tested against {@code 0} directly and never subtracted from
      * {@code Long.MIN_VALUE}: that comparison wraps and silences the line for every positive game
      * time, which is how three earlier "no contacts" reports went unread.</p>
-     *
-     * <pre>radar tws: ours=off pack=&lt;on|off&gt; contacts=&lt;n&gt; arrows=&lt;n&gt; reason=&lt;..&gt;</pre>
      */
     @Unique
     private static void firecontrolcompat$reportTws(
-            int contacts, int arrows, boolean packFrames, String reason) {
+            int contacts, int drawn, int groundContacts, boolean packFrames, String reason) {
         try {
             Minecraft minecraft = Minecraft.getInstance();
             long now = minecraft.level == null ? 0L : minecraft.level.getGameTime();
-            boolean pack = packFrames || "pack-owns-frames".equals(reason);
-            if (contacts == firecontrolcompat$lastContacts && arrows == firecontrolcompat$lastArrows
-                    && pack == firecontrolcompat$lastPack
+            if (contacts == firecontrolcompat$lastContacts && drawn == firecontrolcompat$lastDrawn
+                    && groundContacts == firecontrolcompat$lastGround
+                    && packFrames == firecontrolcompat$lastPack
                     && reason.equals(firecontrolcompat$lastReason)
                     && firecontrolcompat$twsLogAt != 0L && now - firecontrolcompat$twsLogAt < TWS_LOG_TICKS) {
                 return;
             }
             firecontrolcompat$twsLogAt = now;
             firecontrolcompat$lastContacts = contacts;
-            firecontrolcompat$lastArrows = arrows;
-            firecontrolcompat$lastPack = pack;
+            firecontrolcompat$lastDrawn = drawn;
+            firecontrolcompat$lastGround = groundContacts;
+            firecontrolcompat$lastPack = packFrames;
             firecontrolcompat$lastReason = reason;
+            boolean aircraft = false;
+            boolean scoped = false;
+            boolean firstPerson = false;
+            try {
+                aircraft = ClientRadarState.isAircraftMode();
+                scoped = ClientAimState.isScoped();
+                firstPerson = minecraft.options.getCameraType()
+                        == net.minecraft.client.CameraType.FIRST_PERSON;
+            } catch (Throwable ignored) {
+                // 三项读不出来就保持 false
+            }
             FireControlCompat.LOGGER.info(
-                    "radar tws: ours=off pack={} contacts={} arrows={} reason={}",
-                    pack ? "on" : "off", contacts, arrows, reason);
+                    "tws: source={} contacts={} groundContacts={} drawn={} aircraft={} scoped={}"
+                            + " first-person={} reason={}",
+                    packFrames ? "pack" : "ours", contacts, groundContacts, drawn,
+                    aircraft, scoped, firstPerson, reason);
         } catch (Throwable ignored) {
             // Reporting must never take the HUD down.
         }
@@ -185,13 +246,110 @@ public abstract class FireControlCompatRadarTwsMixin {
     private static int firecontrolcompat$lastContacts = -1;
 
     @Unique
-    private static int firecontrolcompat$lastArrows = -1;
+    private static int firecontrolcompat$lastDrawn = -1;
+
+    @Unique
+    private static int firecontrolcompat$lastGround = -1;
 
     @Unique
     private static boolean firecontrolcompat$lastPack;
 
     @Unique
     private static String firecontrolcompat$lastReason = "";
+
+    /** Half the side of one contact's mark, from the size the contact's box takes on screen. */
+    @Unique
+    private static int firecontrolcompat$halfSize(
+            Minecraft minecraft, ClientRadarState.Contact contact, int height, float partialTick) {
+        AABB bounds = contact.bounds();
+        if (bounds != null) {
+            int[] size = firecontrolcompat$projectBounds(minecraft, bounds, height, partialTick);
+            if (size != null && size[0] > 0 && size[1] > 0) {
+                return Mth.clamp((Math.max(size[0], size[1]) + 1) / 2 + 2, 7, 96);
+            }
+        }
+        return Mth.clamp(height / 96, 7, 18);
+    }
+
+    /** Four corner brackets: a track that is not locked, framed the way a TWS frames it. */
+    @Unique
+    private static void firecontrolcompat$cornerSquare(
+            GuiGraphics graphics, int x, int y, int half, int color, int thickness) {
+        int arm = Math.max(4, half / 2);
+        graphics.fill(x - half, y - half, x - half + arm, y - half + thickness, color);
+        graphics.fill(x - half, y - half, x - half + thickness, y - half + arm, color);
+        graphics.fill(x + half - arm, y - half, x + half, y - half + thickness, color);
+        graphics.fill(x + half - thickness, y - half, x + half, y - half + arm, color);
+        graphics.fill(x - half, y + half - thickness, x - half + arm, y + half, color);
+        graphics.fill(x - half, y + half - arm, x - half + thickness, y + half, color);
+        graphics.fill(x + half - arm, y + half - thickness, x + half, y + half, color);
+        graphics.fill(x + half - thickness, y + half - arm, x + half, y + half, color);
+    }
+
+    /** A closed square around the boxed track, so the lock ring sits exactly on its frame. */
+    @Unique
+    private static void firecontrolcompat$connectedSquare(
+            GuiGraphics graphics, int x, int y, int half, int color, int thickness) {
+        graphics.fill(x - half, y - half, x + half + 1, y - half + thickness, color);
+        graphics.fill(x - half, y + half - thickness + 1, x + half + 1, y + half + 1, color);
+        graphics.fill(x - half, y - half, x - half + thickness, y + half + 1, color);
+        graphics.fill(x + half - thickness + 1, y - half, x + half + 1, y + half + 1, color);
+    }
+
+    /** The two bars either side of the boxed track. */
+    @Unique
+    private static void firecontrolcompat$selectionBars(
+            GuiGraphics graphics, int x, int y, int half, int color) {
+        int gap = half + 3;
+        graphics.fill(x - gap, y - half, x - gap + 2, y + half + 1, color);
+        graphics.fill(x + gap - 1, y - half, x + gap + 1, y + half + 1, color);
+    }
+
+    /** The contact point itself, for a track seen at a distance. */
+    @Unique
+    private static void firecontrolcompat$contactDot(GuiGraphics graphics, int x, int y, int color) {
+        graphics.fill(x - 1, y - 1, x + 2, y + 2, color);
+    }
+
+    @Unique
+    private static int[] firecontrolcompat$projectBounds(
+            Minecraft minecraft, AABB bounds, int height, float partialTicks) {
+        Camera camera = minecraft.gameRenderer.getMainCamera();
+        Vector3f look = camera.getLookVector();
+        Vector3f left = camera.getLeftVector();
+        Vector3f up = camera.getUpVector();
+        Vec3 lookVector = new Vec3(look.x, look.y, look.z);
+        Vec3 leftVector = new Vec3(left.x, left.y, left.z);
+        Vec3 upVector = new Vec3(up.x, up.y, up.z);
+        double scale = firecontrolcompat$pixelScale(minecraft, camera, height, partialTicks);
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        int count = 0;
+        for (double cornerX : new double[] {bounds.minX, bounds.maxX}) {
+            for (double cornerY : new double[] {bounds.minY, bounds.maxY}) {
+                for (double cornerZ : new double[] {bounds.minZ, bounds.maxZ}) {
+                    Vec3 offset = new Vec3(cornerX, cornerY, cornerZ).subtract(camera.getPosition());
+                    double forward = offset.dot(lookVector);
+                    if (forward <= 0.05D) {
+                        continue;
+                    }
+                    double sx = -offset.dot(leftVector) * scale / forward;
+                    double sy = -offset.dot(upVector) * scale / forward;
+                    minX = Math.min(minX, sx);
+                    maxX = Math.max(maxX, sx);
+                    minY = Math.min(minY, sy);
+                    maxY = Math.max(maxY, sy);
+                    count++;
+                }
+            }
+        }
+        if (count == 0) {
+            return null;
+        }
+        return new int[] {(int) Math.ceil(maxX - minX), (int) Math.ceil(maxY - minY)};
+    }
 
     /**
      * The lead arrow at the locked contact, if it has a velocity worth leading.

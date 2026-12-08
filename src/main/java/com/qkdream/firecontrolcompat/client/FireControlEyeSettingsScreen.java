@@ -41,7 +41,7 @@ public class FireControlEyeSettingsScreen extends Screen {
      * One fixed pitch, one fixed button height, and a titled group between the families: the page is
      * the same shape on every window, and no row can sit on its neighbour.
      */
-    private static final int PANEL_HEIGHT = 340;
+    private static final int PANEL_HEIGHT = 470;
     private static final int CONTENT_LEFT = 18;
     /** Content-space top of the first group. The panel's own header band ends at 29. */
     private static final int CONTENT_TOP = 32;
@@ -115,6 +115,27 @@ public class FireControlEyeSettingsScreen extends Screen {
     /** Set once the filed sonar keys have been asked for, so a rebuild does not ask again. */
     private boolean sonarRefreshSent;
 
+    /**
+     * 雷达开关这一组：哪一行在等按键，以及五个按钮。
+     *
+     * <p>和声呐那一组是<b>两条独立的路</b>：同一台计算机可以给声呐绑一个键、给雷达开关绑另一个
+     * 键，所以分组<b>各自</b>记"谁在等按键"，不能共用一个 {@code capturing} —— 共用会让点开
+     * 雷达那一行时声呐那一行也变绿。</p>
+     */
+    private RemoteControllerCompat.Type radarCapturing;
+    /** 线控·普通（雷达开关）。 */
+    private CompatToggleButton radarNormalButton;
+    /** 线控·高级（雷达开关）。 */
+    private CompatToggleButton radarAdvancedButton;
+    /** 全键盘遥控器（雷达开关）。 */
+    private CompatToggleButton radarKeyboardButton;
+    /** 无线红石 · 频率 A（雷达开关）。 */
+    private CompatToggleButton radarRedstoneFirstButton;
+    /** 无线红石 · 频率 B（雷达开关）。 */
+    private CompatToggleButton radarRedstoneSecondButton;
+    /** Set once the filed radar-power bindings have been asked for. */
+    private boolean radarRefreshSent;
+
     private int panelLeft;
     private int panelTop;
     private int panelWidth = PANEL_WIDTH;
@@ -127,14 +148,59 @@ public class FireControlEyeSettingsScreen extends Screen {
     private int sectionWeapons;
     private int sectionCallsign;
     private int sectionSonar;
+    private int sectionRadar;
 
-    /** Content-space tops of the seven control rows, fixed once per layout. */
+    // ---- 电子战分区（4 个 ESM 动作 × 2 行）------------------------------------------------
+    private int sectionEsm;
+
+    // ---- 设备绑定分区（计算机 32 格内的数据链/干扰吊舱）------------------------------
+    private final java.util.List<CompatToggleButton> podButtons = new java.util.ArrayList<>();
+    private int rowEsmDeceiveT;
+    private int rowEsmDeceiveA;
+    private int rowEsmDeceiveB;
+    private int rowEsmSuppressT;
+    private int rowEsmSuppressA;
+    private int rowEsmSuppressB;
+    private int rowEsmSelectT;
+    private int rowEsmSelectA;
+    private int rowEsmSelectB;
+    private int rowEsmBarrageT;
+    /** 电子干扰吊舱那一行（声呐风格：一行一个值，点一下循环）。 */
+    private int rowPodSlot;
+    private CompatToggleButton podSlotButton;
+    private boolean podSlotRefreshSent;
+    private int rowEsmBarrageA;
+    private int rowEsmBarrageB;
+
+    /** 正在等按键的 ESM 动作（与 {@link #esmCapturing} 一起表示"哪一条动作的哪一条通道"）。 */
+    private com.qkdream.firecontrolcompat.esm.BindAction esmCapturingAction;
+    private RemoteControllerCompat.Type esmCapturing;
+
+    /** 每个动作的 3 个按键按钮（普通/高级/全键盘）与 2 个频点按钮（A/B）。 */
+    private final java.util.Map<com.qkdream.firecontrolcompat.esm.BindAction, CompatToggleButton[]>
+            esmKeyButtons = new java.util.HashMap<>();
+    private final java.util.Map<com.qkdream.firecontrolcompat.esm.BindAction, CompatToggleButton[]>
+            esmFreqButtons = new java.util.HashMap<>();
+
+    /** 本次打开页面是否已经问过服务端（避免每次滚动重建都发四条包）。 */
+    private boolean esmRefreshSent;
+
+    /** 页面要画的那四个动作，顺序即屏幕上的顺序。 */
+    private static final com.qkdream.firecontrolcompat.esm.BindAction[] ESM_ACTIONS = {
+            com.qkdream.firecontrolcompat.esm.BindAction.ESM_DECEIVE,
+
+            com.qkdream.firecontrolcompat.esm.BindAction.ESM_BARRAGE
+    };
+
+    /** Content-space tops of the nine control rows, fixed once per layout. */
     private int rowLead;
     private int rowBeam;
     private int rowName;
     private int rowLaser;
     private int rowSonarA;
     private int rowSonarB;
+    private int rowRadarA;
+    private int rowRadarB;
 
     /**
      * Room the footer row needs below the last content row, and the footer button's own height.
@@ -222,8 +288,8 @@ public class FireControlEyeSettingsScreen extends Screen {
         int y = CONTENT_TOP;
         this.sectionWeapons = y;
         y += SECTION_HEIGHT;
-        this.rowLead = y;
-        y += this.step;
+        // 1.80: the lead row ("提前量 开/关" / "提前量 小炮" / "装药") is gone - the pack owns
+        // lead time now. The vertical-launch row takes the free line.
         this.rowBeam = y;
         y += this.step;
         y += GROUP_GAP;
@@ -239,6 +305,37 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.rowSonarA = y;
         y += this.step;
         this.rowSonarB = y;
+        y += this.step;
+        y += GROUP_GAP;
+        // 第四组：雷达开关。和声呐绑定同一套四通道语汇（线控普通 / 线控高级 / 全键盘 / 无线
+        // 红石），但是<b>另一条动作</b>：绑给声呐的键不会顺带拨雷达，反过来也一样。
+        this.sectionRadar = y;
+        y += SECTION_HEIGHT;
+        this.rowRadarA = y;
+        y += this.step;
+        this.rowRadarB = y;
+        y += this.step;
+        y += GROUP_GAP;
+        // 第五组：电子战。四条 ESM 动作，每条两行，按钮语汇与上面两组完全一致（A 行三条通道、
+        // B 行两个频点）。这些行读的是 {@code EsmBindState}（服务端 S2C 回显），不是本地状态。
+        this.sectionEsm = y;
+        y += SECTION_HEIGHT;
+        this.rowEsmDeceiveT = y;
+        y += this.step;
+        this.rowEsmDeceiveA = y;
+        y += this.step;
+        this.rowEsmDeceiveB = y;
+        y += this.step;
+        this.rowEsmBarrageT = y;
+        y += this.step;
+        this.rowEsmBarrageA = y;
+        y += this.step;
+        this.rowEsmBarrageB = y;
+        y += this.step;
+        // 声呐风格的一行：电子干扰吊舱。一个按钮，点一下在 32 格内候选之间循环，ESC/退格清空。
+        this.rowPodSlot = y;
+        y += this.step;
+
         // The footer starts under the last row's own height, not under the next row's pitch: the
         // two pixels of air between rows belong to the rows, and the footer band is measured from
         // the bottom edge of the last control (see FOOTER_ROOM).
@@ -251,6 +348,8 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.scroll = Math.max(0, Math.min(this.scroll, this.maxScroll()));
 
         int left = this.panelLeft + CONTENT_LEFT;
+        // Two controls share a line here (vertical launch and the image lock).
+        int halfWidth = Math.max(48, (this.compat$fullWidth() - 6) / 2);
 
         // The two lead values belong to the computer this page was opened from, so they are
         // taken from the answer that computer sent when it was opened - not from the mod's
@@ -261,50 +360,6 @@ public class FireControlEyeSettingsScreen extends Screen {
                 this.controllerPos, this.controllerSubLevel, this.cannonKind, this.bigCharge,
                 this.panelTop, this.panelHeight, this.compat$footerTop());
 
-        // The lead row carries three controls: the on/off switch kept short, then which cannon
-        // family the sight solves for, then the powder charge a big cannon shot is given. All three
-        // sit on the same row line, so they scroll with the page like everything else here.
-        // The powder charge only means something to a big cannon, so that button is only built
-        // while the family is the big cannon; the value itself is kept either way.
-        int leadRowY = this.cy(this.rowLead);
-        int leadTextW = 84;
-        int kindW = 116;
-        int chargeW = 74;
-        int rightEdge = this.panelLeft + this.panelWidth - 12;
-        this.addRenderableWidget(new CompatToggleButton(
-                left, leadRowY, leadTextW, ROW_HEIGHT,
-                Component.literal("提前量：" + (this.gunLead ? "开" : "关")),
-                button -> {
-                    this.gunLead = !this.gunLead;
-                    button.setMessage(Component.literal("提前量：" + (this.gunLead ? "开" : "关")));
-                }));
-        this.cannonKindWidget = this.addRenderableWidget(new CompatToggleButton(
-                left + leadTextW + 8, leadRowY, kindW, ROW_HEIGHT, this.compat$cannonKindText(),
-                button -> {
-                    this.cannonKind = this.compat$nextCannonKind(this.cannonKind);
-                    this.leadEdited = true;
-                    // Kept at once: this is the value that used to be lost when the page was
-                    // left with escape, or when the done key was pushed off the bottom edge.
-                    this.compat$saveLead("cannon-kind");
-                    // The charge button appears on the big cannon row and is gone on the others,
-                    // so the row is laid out again instead of leaving a stale key behind.
-                    this.rebuildWidgets();
-                }));
-        if (this.cannonKind == com.qkdream.firecontrolcompat.LeadCannonKind.BIG_CANNON) {
-            this.addRenderableWidget(new CompatToggleButton(
-                    rightEdge - chargeW, leadRowY, chargeW, ROW_HEIGHT,
-                    Component.literal("装药" + this.bigCharge),
-                    button -> {
-                        this.bigCharge = this.bigCharge >= 8 ? 1 : this.bigCharge + 1;
-                        this.leadEdited = true;
-                        this.compat$saveLead("cannon-charge");
-                        button.setMessage(Component.literal("装药" + this.bigCharge));
-                    }));
-        }
-
-        // 架束弹模式 and 红外锁定 share one line: neither label is long, and side by side they leave
-        // the second line of the group free instead of making the page two rows taller.
-        int halfWidth = Math.max(70, (this.panelWidth - CONTENT_LEFT * 2 - 6) / 2);
         int beamRowY = this.cy(this.rowBeam);
         this.launchButton = this.compat$toggle(
                 left, beamRowY, halfWidth, on -> this.compat$launchText(on),
@@ -407,7 +462,111 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.sonarRedstoneSecondButton = this.addRenderableWidget(new CompatToggleButton(
                 left + sonarHalf + 6, sonarLine2, sonarHalf, ROW_HEIGHT, this.compat$sonarFrequencyText(false),
                 button -> this.compat$bindSonarRedstone(false)));
-        this.addRenderableWidget(new CompatToggleButton(
+        // 雷达开关：和上面声呐那一组同样的排布、同样的四通道，只是动作不同。加在最后，
+        // 所以它画在所有更早加的控件之上（这条页面靠"最后加=画在最上"保证不互相压住）。
+        int radarLine1 = this.cy(this.rowRadarA);
+        int radarLine2 = this.cy(this.rowRadarB);
+        this.radarNormalButton = this.addRenderableWidget(new CompatToggleButton(
+                left, radarLine1, sonarThird, ROW_HEIGHT,
+                this.compat$radarText(RemoteControllerCompat.Type.NORMAL),
+                button -> this.compat$captureRadarKey(RemoteControllerCompat.Type.NORMAL)));
+        this.radarAdvancedButton = this.addRenderableWidget(new CompatToggleButton(
+                left + sonarThird + 6, radarLine1, sonarThird, ROW_HEIGHT,
+                this.compat$radarText(RemoteControllerCompat.Type.ADVANCED),
+                button -> this.compat$captureRadarKey(RemoteControllerCompat.Type.ADVANCED)));
+        this.radarKeyboardButton = this.addRenderableWidget(new CompatToggleButton(
+                left + (sonarThird + 6) * 2, radarLine1, sonarThird, ROW_HEIGHT,
+                this.compat$radarText(RemoteControllerCompat.Type.WIRELESS),
+                button -> this.compat$captureRadarKey(RemoteControllerCompat.Type.WIRELESS)));
+        this.radarRedstoneFirstButton = this.addRenderableWidget(new CompatToggleButton(
+                left, radarLine2, sonarHalf, ROW_HEIGHT, this.compat$radarFrequencyText(true),
+                button -> this.compat$bindRadarRedstone(true)));
+        this.radarRedstoneSecondButton = this.addRenderableWidget(new CompatToggleButton(
+                left + sonarHalf + 6, radarLine2, sonarHalf, ROW_HEIGHT,
+                this.compat$radarFrequencyText(false),
+                button -> this.compat$bindRadarRedstone(false)));
+        // 电子战分区：4 个动作 × 2 行，排布与雷达开关那一组逐像素同构（A 行三等分、B 行两等分）。
+        for (com.qkdream.firecontrolcompat.esm.BindAction action : ESM_ACTIONS) {
+            int lineA = this.cy(this.compat$esmRowA(action));
+            int lineB = this.cy(this.compat$esmRowB(action));
+            CompatToggleButton[] keys = new CompatToggleButton[3];
+            keys[0] = this.addRenderableWidget(new CompatToggleButton(
+                    left, lineA, sonarThird, ROW_HEIGHT,
+                    this.compat$esmText(action, RemoteControllerCompat.Type.NORMAL),
+                    button -> this.compat$captureEsmKey(action, RemoteControllerCompat.Type.NORMAL)));
+            keys[1] = this.addRenderableWidget(new CompatToggleButton(
+                    left + sonarThird + 6, lineA, sonarThird, ROW_HEIGHT,
+                    this.compat$esmText(action, RemoteControllerCompat.Type.ADVANCED),
+                    button -> this.compat$captureEsmKey(action, RemoteControllerCompat.Type.ADVANCED)));
+            keys[2] = this.addRenderableWidget(new CompatToggleButton(
+                    left + (sonarThird + 6) * 2, lineA, sonarThird, ROW_HEIGHT,
+                    this.compat$esmText(action, RemoteControllerCompat.Type.WIRELESS),
+                    button -> this.compat$captureEsmKey(action, RemoteControllerCompat.Type.WIRELESS)));
+            this.esmKeyButtons.put(action, keys);
+            CompatToggleButton[] freqs = new CompatToggleButton[2];
+            freqs[0] = this.addRenderableWidget(new CompatToggleButton(
+                    left, lineB, sonarHalf, ROW_HEIGHT, this.compat$esmFrequencyText(action, true),
+                    button -> this.compat$bindEsmRedstone(action, true)));
+            freqs[1] = this.addRenderableWidget(new CompatToggleButton(
+                    left + sonarHalf + 6, lineB, sonarHalf, ROW_HEIGHT,
+                    this.compat$esmFrequencyText(action, false),
+                    button -> this.compat$bindEsmRedstone(action, false)));
+            this.esmFreqButtons.put(action, freqs);
+        }
+
+        this.podSlotButton = this.addRenderableWidget(new CompatToggleButton(
+                left, this.cy(this.rowPodSlot), sonarThird * 3 + 12, ROW_HEIGHT,
+                this.compat$podSlotText(),
+                button -> this.compat$cyclePodSlot()));
+        if (!this.podSlotRefreshSent && this.controllerPos != null) {
+            this.podSlotRefreshSent = true;
+            try {
+                PacketDistributor.sendToServer(com.qkdream.firecontrolcompat.network.PodSlotRequestPayload
+                        .refresh(this.controllerPos, this.controllerSubLevel));
+            } catch (Throwable ignored) {
+                // 拉不到就显示"无"
+            }
+        }
+        this.compat$refreshEsmKeys();        if (!this.esmRefreshSent) {
+            // 打开页面问一次服务端：四条动作各自的五样值（各一条只读槽位的 EsmBindPayload）。
+            this.esmRefreshSent = true;
+            this.compat$requestEsmSync();
+        }
+        // 电子战区自己的布局自检：每行都在面板里、且不压住 done/cancel。
+        int esmPanelBottom = this.panelTop + this.panelHeight;
+        int esmLastRow = Math.max(this.cy(this.rowEsmBarrageB), Math.max(this.cy(this.rowEsmSelectB),
+                Math.max(this.cy(this.rowEsmSuppressB), this.cy(this.rowEsmDeceiveB)))) + ROW_HEIGHT;
+        for (String[] row : new String[][] {
+                {"deceive-title", String.valueOf(this.rowEsmDeceiveT)},
+                {"deceive-a", String.valueOf(this.rowEsmDeceiveA)},
+                {"deceive-b", String.valueOf(this.rowEsmDeceiveB)},
+                {"suppress-title", String.valueOf(this.rowEsmSuppressT)},
+                {"suppress-a", String.valueOf(this.rowEsmSuppressA)},
+                {"suppress-b", String.valueOf(this.rowEsmSuppressB)},
+                {"select-title", String.valueOf(this.rowEsmSelectT)},
+                {"select-a", String.valueOf(this.rowEsmSelectA)},
+                {"select-b", String.valueOf(this.rowEsmSelectB)},
+                {"barrage-title", String.valueOf(this.rowEsmBarrageT)},
+                {"barrage-a", String.valueOf(this.rowEsmBarrageA)},
+                {"barrage-b", String.valueOf(this.rowEsmBarrageB)}}) {
+            int content = Integer.parseInt(row[1]);
+            int screenY = this.cy(content);
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "eye-esm-pos row={} y={} scrolled={} inPanel={}", row[0], screenY,
+                    this.scroll, screenY >= this.panelTop + 29 && screenY + ROW_HEIGHT <= this.panelTop + this.panelHeight);
+        }
+        com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                "[firecontrolcompat] eye-esm-rows section={} rows={},{},{},{},{},{},{},{}"
+                        + " firstIn={} lastIn={} footerClear={} panelBottom={}",
+                this.sectionEsm,
+                this.cy(this.rowEsmDeceiveA), this.cy(this.rowEsmDeceiveB),
+                this.cy(this.rowEsmSuppressA), this.cy(this.rowEsmSuppressB),
+                this.cy(this.rowEsmSelectA), this.cy(this.rowEsmSelectB),
+                this.cy(this.rowEsmBarrageA), this.cy(this.rowEsmBarrageB),
+                this.cy(this.rowEsmDeceiveA) >= this.panelTop + 29,
+                esmLastRow <= esmPanelBottom,
+                esmLastRow <= footerTop,
+                esmPanelBottom);        this.addRenderableWidget(new CompatToggleButton(
                 left, footerTop, 140, 20,
                 Component.translatable("gui.done"),
                 button -> this.compat$saveAndClose()));
@@ -416,26 +575,31 @@ public class FireControlEyeSettingsScreen extends Screen {
                 Component.translatable("gui.cancel"),
                 button -> this.compat$close()));
         this.compat$refreshSonarKeys();
+        this.compat$refreshRadarKeys();
         int hintTop = this.panelTop + this.compat$pinnedFooterRow() - HINT_FOOTER_GAP - this.font.lineHeight;
         com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
-                "[firecontrolcompat] eye-rows built sections={},{},{} rows={},{},{},{},{},{}"
-                        + " sonarLine1={} sonarLine2={} footer={} hint={} hintTop={} hintBottom={}"
-                        + " sonarBottom={} panelTop={} panelHeight={} scroll={}"
+                "[firecontrolcompat] eye-rows built sections={},{},{},{} rows={},{},{},{},{},{},{},{}"
+                        + " sonarLine1={} sonarLine2={} radarLine1={} radarLine2={} footer={} hint={}"
+                        + " hintTop={} hintBottom={} lastRowBottom={} panelTop={} panelHeight={} scroll={}"
                         + " step={} contentHeight={} visible={} maxScroll={}"
-                        + " line1in={} line2in={} footerIn={} hintClear={} bar={}",
-                this.sectionWeapons, this.sectionCallsign, this.sectionSonar,
+                        + " line1in={} line2in={} radar1in={} radar2in={} footerIn={} hintClear={} bar={}",
+                this.sectionWeapons, this.sectionCallsign, this.sectionSonar, this.sectionRadar,
                 this.rowLead, this.rowBeam, this.rowName, this.rowLaser, this.rowSonarA, this.rowSonarB,
-                sonarLine1, sonarLine2, footerTop,
+                this.rowRadarA, this.rowRadarB,
+                sonarLine1, sonarLine2, radarLine1, radarLine2, footerTop,
                 this.compat$pinnedFooterRow(), hintTop, hintTop + HINT_HEIGHT,
-                Math.max(sonarLine1, sonarLine2) + ROW_HEIGHT,
+                Math.max(Math.max(sonarLine1, sonarLine2), Math.max(radarLine1, radarLine2)) + ROW_HEIGHT,
                 this.panelTop, this.panelHeight, this.scroll, this.step, this.contentHeight(),
                 this.visibleContentBottom(), this.maxScroll(),
                 sonarLine1 >= this.panelTop + 29 && sonarLine1 + ROW_HEIGHT <= panelBottom,
                 sonarLine2 >= this.panelTop + 29 && sonarLine2 + ROW_HEIGHT <= panelBottom,
+                radarLine1 >= this.panelTop + 29 && radarLine1 + ROW_HEIGHT <= panelBottom,
+                radarLine2 >= this.panelTop + 29 && radarLine2 + ROW_HEIGHT <= panelBottom,
                 footerTop >= this.panelTop + 29 && footerTop + 20 <= panelBottom,
                 // The one question the reported page answered "no" to: the hint's own band must sit
-                // between the last sonar row and the done/cancel keys, overlapping neither.
-                hintTop >= Math.max(sonarLine1, sonarLine2) + ROW_HEIGHT
+                // between the last row and the done/cancel keys, overlapping neither.
+                hintTop >= Math.max(Math.max(sonarLine1, sonarLine2), Math.max(radarLine1, radarLine2))
+                        + ROW_HEIGHT
                         && hintTop + HINT_HEIGHT <= footerTop,
                 this.maxScroll() > 0);
         if (this.controllerPos != null && !this.sonarRefreshSent) {
@@ -446,6 +610,13 @@ public class FireControlEyeSettingsScreen extends Screen {
             this.sonarRefreshSent = true;
             PacketDistributor.sendToServer(new SonarSelectBindPayload(
                     this.controllerPos, this.controllerSubLevel, SonarSelectBindPayload.SLOT_REFRESH, ""));
+        }
+        if (this.controllerPos != null && !this.radarRefreshSent) {
+            // 雷达开关那一组同样只问一次：布局每滚一格就重建，每次重建都问一遍就是每格一个包。
+            this.radarRefreshSent = true;
+            PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.RadarPowerBindPayload(
+                    this.controllerPos, this.controllerSubLevel,
+                    com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_REFRESH, ""));
         }
     }
 
@@ -862,8 +1033,9 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.compat$syncLead();
         this.compat$syncLaunchMode();
         // The two sonar rows draw whatever the computer last reported, which can land after the
-        // page was built.
+        // page was built. 雷达开关那一组同理。
         this.compat$refreshSonarKeys();
+        this.compat$refreshRadarKeys();
         // The world behind is dimmed here instead: once, before anything of ours is drawn.
         graphics.fill(0, 0, this.width, this.height, 1744830464);
         int right = this.panelLeft + this.panelWidth;
@@ -884,6 +1056,14 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.compat$section(graphics, left, this.sectionWeapons, "gui.firecontrolcompat.section_weapons");
         this.compat$section(graphics, left, this.sectionCallsign, "gui.firecontrolcompat.section_callsign");
         this.compat$section(graphics, left, this.sectionSonar, "gui.firecontrolcompat.section_sonar");
+        this.compat$section(graphics, left, this.sectionRadar, "gui.firecontrolcompat.section_radar");
+        this.compat$section(graphics, left, this.sectionEsm, "gui.firecontrolcompat.section_esm");
+
+        // 四条动作各自的小标题（灰字，不占按钮宽度）：文字来自 BindAction 的名字。
+        this.compat$section(graphics, left, this.rowEsmDeceiveT,
+                com.qkdream.firecontrolcompat.esm.BindAction.ESM_DECEIVE.labelKey());
+        this.compat$section(graphics, left, this.rowEsmBarrageT,
+                com.qkdream.firecontrolcompat.esm.BindAction.ESM_BARRAGE.labelKey());
         graphics.drawString(this.font, Component.translatable("gui.firecontrolcompat.radar_name"),
                 left, this.cy(this.rowName) + 5, LABEL, false);
         graphics.drawString(this.font, Component.translatable("gui.firecontrolcompat.laser_code"),
@@ -1192,14 +1372,409 @@ public class FireControlEyeSettingsScreen extends Screen {
         }
     }
 
+    // --------------------------------------------------------- radar power rows
+
     /**
-     * Takes the next key press for whichever sonar row is waiting for one.
+     * 雷达开关这一组的一行：和声呐那一组同一套语汇（"线控普通：<键>"/"线控高级：…"/
+     * "全键盘：…"），读的是另一份文件（{@link RadarPowerSelectState}）。
+     *
+     * <p>刻意<b>不</b>叫"按键"：这条路是给火控学的遥控器用的，全键盘遥控器本身也是一件物品、
+     * 一个界面，不是 Minecraft 的键位。上一版那个独立 KeyMapping 就是被这个词带偏的产物。</p>
+     */
+
+    // ---------------------------------------------------------------- 电子干扰吊舱（一行）
+
+    /** 行文字：{@code 电子干扰吊舱：<无|名字 @ 距离>}。 */
+    private Component compat$podSlotText() {
+        String value = "无";
+        try {
+            value = com.qkdream.firecontrolcompat.client.ClientPodSlot.label();
+        } catch (Throwable ignored) {
+            value = "无";
+        }
+        Component podPart = Component.translatable("gui.firecontrolcompat.pod_slot", value);
+        // FCC: 火箭炮底座数量并进这一行 —— 行距是手写递增链，新增一行会打乱后续布局。
+        try {
+            int mounts = com.qkdream.firecontrolcompat.client.ClientRocketMounts.count;
+            if (mounts <= 0) {
+                return podPart;
+            }
+            return podPart.copy()
+                    .append(Component.literal("  ·  "))
+                    .append(Component.translatable("screen.firecontrolcompat.rocket_mount", mounts))
+                    .append(Component.literal("  ·  "))
+                    .append(Component.literal(
+                            com.qkdream.firecontrolcompat.client.RocketLead.line()));
+        } catch (Throwable ignored) {
+            return podPart;
+        }
+    }
+
+    /** 点一下：在候选之间循环（无 → 最近 → 下一个 → … → 无），并把新值要一次回显。 */
+    private void compat$cyclePodSlot() {
+        try {
+            if (this.controllerPos != null) {
+                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.PodSlotRequestPayload(
+                        this.controllerPos, this.controllerSubLevel,
+                        com.qkdream.firecontrolcompat.network.PodSlotRequestPayload.MODE_CYCLE));
+            }
+        } catch (Throwable ignored) {
+            // 一次发包失败不影响界面
+        }
+    }
+
+    /** 清空（ESC/退格走这里）。 */
+    private void compat$clearPodSlot() {
+        try {
+            if (this.controllerPos != null) {
+                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.PodSlotRequestPayload(
+                        this.controllerPos, this.controllerSubLevel,
+                        com.qkdream.firecontrolcompat.network.PodSlotRequestPayload.MODE_CLEAR));
+            }
+        } catch (Throwable ignored) {
+            // 同上
+        }
+    }
+    // ---------------------------------------------------------------- 电子战分区（ESM）
+
+    /** 某个动作的 A 行（三条通道）在内容坐标里的位置。 */
+    private int compat$esmRowA(com.qkdream.firecontrolcompat.esm.BindAction action) {
+        return switch (action) {
+            case ESM_DECEIVE -> this.rowEsmDeceiveA;
+
+            default -> this.rowEsmBarrageA;
+        };
+    }
+
+    /** 某个动作的 B 行（两个频点）。 */
+    private int compat$esmRowB(com.qkdream.firecontrolcompat.esm.BindAction action) {
+        return switch (action) {
+            case ESM_DECEIVE -> this.rowEsmDeceiveB;
+
+            default -> this.rowEsmBarrageB;
+        };
+    }
+
+    /** 动作名 + 通道名 + 已绑的键（来自 {@code EsmBindState} 那份 S2C 回显）。 */
+    private Component compat$esmText(com.qkdream.firecontrolcompat.esm.BindAction action,
+            RemoteControllerCompat.Type type) {
+        String slot = type == RemoteControllerCompat.Type.WIRELESS ? "gui.firecontrolcompat.sonar_key_wireless"
+                : type == RemoteControllerCompat.Type.ADVANCED
+                        ? "gui.firecontrolcompat.sonar_key_advanced"
+                        : "gui.firecontrolcompat.sonar_key_normal";
+        String value = EsmBindState.of(action).keyFor(type == RemoteControllerCompat.Type.WIRELESS ? 4
+                : type == RemoteControllerCompat.Type.ADVANCED ? 3 : 2);
+        Component name;
+        if (value == null || value.isEmpty()) {
+            name = Component.translatable("gui.firecontrolcompat.select_none");
+        } else {
+            try {
+                name = ControllerKeyMappingCompat.displayKey(type, value);
+            } catch (Throwable ignored) {
+                name = Component.literal(value);
+            }
+        }
+        // 动作名已经在上面那行小标题里了，按钮只写通道 + 值，避免文字溢出（与雷达开关组同构）。
+        return Component.translatable(slot, name);
+    }
+
+    /** 频点行：动作名 + A/B + 已绑的频点。 */
+    private Component compat$esmFrequencyText(com.qkdream.firecontrolcompat.esm.BindAction action,
+            boolean first) {
+        String value = EsmBindState.of(action).keyFor(first ? 0 : 1);
+        Component name = value == null || value.isEmpty()
+                ? Component.translatable("gui.firecontrolcompat.select_none")
+                : Component.literal(value);
+        return Component.translatable(
+                first ? "gui.firecontrolcompat.sonar_freq_a" : "gui.firecontrolcompat.sonar_freq_b", name);
+    }
+
+    /** 照缓存重画整个电子战分区（文字 + 绿行高亮）。 */
+    private void compat$refreshEsmKeys() {
+        for (com.qkdream.firecontrolcompat.esm.BindAction action : ESM_ACTIONS) {
+            CompatToggleButton[] keys = this.esmKeyButtons.get(action);
+            if (keys != null) {
+                RemoteControllerCompat.Type[] types = {RemoteControllerCompat.Type.NORMAL,
+                        RemoteControllerCompat.Type.ADVANCED, RemoteControllerCompat.Type.WIRELESS};
+                for (int index = 0; index < keys.length && index < types.length; index++) {
+                    if (keys[index] == null) {
+                        continue;
+                    }
+                    keys[index].setMessage(this.compat$esmText(action, types[index]));
+                    boolean capturing = this.esmCapturing != null
+                            && this.esmCapturingAction == action && this.esmCapturing == types[index];
+                    keys[index].setTone(capturing ? CompatToggleButton.Tone.GREEN
+                            : CompatToggleButton.Tone.NORMAL);
+                }
+            }
+            CompatToggleButton[] freqs = this.esmFreqButtons.get(action);
+            if (freqs != null) {
+                if (freqs[0] != null) {
+                    freqs[0].setMessage(this.compat$esmFrequencyText(action, true));
+                }
+                if (freqs[1] != null) {
+                    freqs[1].setMessage(this.compat$esmFrequencyText(action, false));
+                }
+            }
+        }
+    }
+
+    /** 让这一行动作开始听按键；再点一次取消，并放开另外两组。 */
+    private void compat$captureEsmKey(com.qkdream.firecontrolcompat.esm.BindAction action,
+            RemoteControllerCompat.Type type) {
+        boolean same = this.esmCapturing != null && this.esmCapturingAction == action
+                && this.esmCapturing == type;
+        this.esmCapturing = same ? null : type;
+        this.esmCapturingAction = same ? null : action;
+        if (!same) {
+            this.radarCapturing = null;
+            this.sonarCapturing = null;
+            this.compat$refreshRadarKeys();
+            this.compat$refreshSonarKeys();
+        }
+
+        this.compat$refreshEsmKeys();    }
+
+    /** 把手上那件物品登记成某个动作的一半频点（走 EsmBindPayload）。 */
+    private void compat$bindEsmRedstone(com.qkdream.firecontrolcompat.esm.BindAction action,
+            boolean first) {
+        if (this.controllerPos == null) {
+            return;
+        }
+        PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EsmBindPayload(
+                this.controllerPos, this.controllerSubLevel, action.id(),
+                first ? com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELESS_FIRST
+                        : com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELESS_SECOND,
+                ""));
+        this.compat$sonarMessage("message.firecontrolcompat.select_redstone_bound");
+    }
+
+    /** 给某个动作登记一个键（空信号清掉）。 */
+    private void compat$sendEsmKey(com.qkdream.firecontrolcompat.esm.BindAction action,
+            RemoteControllerCompat.Type type, String signal) {
+        if (this.controllerPos == null) {
+            return;
+        }
+        int slot = type == RemoteControllerCompat.Type.WIRELESS
+                ? com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_FULL_KEYBOARD
+                : type == RemoteControllerCompat.Type.ADVANCED
+                        ? com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELINE_ADVANCED
+                        : com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELINE_NORMAL;
+        PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EsmBindPayload(
+                this.controllerPos, this.controllerSubLevel, action.id(), slot,
+                signal == null ? "" : signal));
+    }
+
+    /** 电子战那一行在等按键：接下一个键，escape/delete/backspace 交还绑定。 */
+    private boolean compat$takeEsmKey(int keyCode, int scanCode) {
+        com.qkdream.firecontrolcompat.esm.BindAction action = this.esmCapturingAction;
+        RemoteControllerCompat.Type type = this.esmCapturing;
+        this.esmCapturing = null;
+        this.esmCapturingAction = null;
+
+        this.compat$refreshEsmKeys();        if (action == null || type == null) {
+            return true;
+        }
+        if (keyCode == 256 || keyCode == 259 || keyCode == 261) {
+            this.compat$sendEsmKey(action, type, "");
+            this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
+            return true;
+        }
+        String signal = null;
+        try {
+            signal = ControllerKeyMappingCompat.signalForKeyboardKey(type, keyCode, scanCode);
+        } catch (Throwable ignored) {
+            signal = null;
+        }
+        if (signal == null) {
+            this.compat$sonarMessage("message.firecontrolcompat.select_key_unbound");
+            return true;
+        }
+        this.compat$sendEsmKey(action, type, signal);
+        this.compat$sonarMessage("message.firecontrolcompat.select_bound");
+        return true;
+    }
+
+    /** 打开页面时把四条动作的绑定各问一次服务端（各一条 EsmBindPayload，只读槽位）。 */
+    private void compat$requestEsmSync() {
+        if (this.controllerPos == null) {
+            return;
+        }
+        for (com.qkdream.firecontrolcompat.esm.BindAction action : ESM_ACTIONS) {
+            try {
+                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EsmBindPayload(
+                        this.controllerPos, this.controllerSubLevel, action.id(),
+                        com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_REFRESH, ""));
+            } catch (Throwable ignored) {
+                // 一条刷新失败不影响界面
+            }
+        }
+    }
+    private Component compat$radarText(RemoteControllerCompat.Type type) {
+        String key = type == RemoteControllerCompat.Type.WIRELESS
+                ? "gui.firecontrolcompat.sonar_key_wireless"
+                : type == RemoteControllerCompat.Type.ADVANCED
+                        ? "gui.firecontrolcompat.sonar_key_advanced"
+                        : "gui.firecontrolcompat.sonar_key_normal";
+        return Component.translatable(key, this.compat$radarKeyName(type));
+    }
+
+    /** 无线红石那一行：雷达开关答应的一半频点。 */
+    private Component compat$radarFrequencyText(boolean first) {
+        return Component.translatable(first
+                ? "gui.firecontrolcompat.sonar_freq_a"
+                : "gui.firecontrolcompat.sonar_freq_b", this.compat$radarRedstoneName(first));
+    }
+
+    private Component compat$radarRedstoneName(boolean first) {
+        String value;
+        try {
+            value = first ? RadarPowerSelectState.first() : RadarPowerSelectState.second();
+        } catch (Throwable ignored) {
+            value = null;
+        }
+        if (value == null || value.isEmpty()) {
+            return Component.translatable("gui.firecontrolcompat.select_none");
+        }
+        return Component.literal(value);
+    }
+
+    private Component compat$radarKeyName(RemoteControllerCompat.Type type) {
+        String signal;
+        try {
+            signal = type == RemoteControllerCompat.Type.WIRELESS
+                    ? RadarPowerSelectState.keyboardKey()
+                    : type == RemoteControllerCompat.Type.ADVANCED
+                            ? RadarPowerSelectState.advancedKey()
+                            : RadarPowerSelectState.normalKey();
+        } catch (Throwable ignored) {
+            signal = null;
+        }
+        if (signal == null || signal.isEmpty()) {
+            return Component.translatable("gui.firecontrolcompat.select_none");
+        }
+        try {
+            return ControllerKeyMappingCompat.displayKey(type, signal);
+        } catch (Throwable ignored) {
+            return Component.literal(signal);
+        }
+    }
+
+    /** 按服务器最后报的绑定重画雷达开关那一组，并标出正在等按键的那一行。 */
+    private void compat$refreshRadarKeys() {
+        this.compat$radarTone(this.radarNormalButton, RemoteControllerCompat.Type.NORMAL);
+        this.compat$radarTone(this.radarAdvancedButton, RemoteControllerCompat.Type.ADVANCED);
+        this.compat$radarTone(this.radarKeyboardButton, RemoteControllerCompat.Type.WIRELESS);
+        if (this.radarRedstoneFirstButton != null) {
+            this.radarRedstoneFirstButton.setMessage(this.compat$radarFrequencyText(true));
+        }
+        if (this.radarRedstoneSecondButton != null) {
+            this.radarRedstoneSecondButton.setMessage(this.compat$radarFrequencyText(false));
+        }
+    }
+
+    private void compat$radarTone(CompatToggleButton button, RemoteControllerCompat.Type type) {
+        if (button == null) {
+            return;
+        }
+        button.setMessage(this.compat$radarText(type));
+        button.setTone(this.radarCapturing == type
+                ? CompatToggleButton.Tone.GREEN
+                : CompatToggleButton.Tone.NORMAL);
+    }
+
+    /** 让这一行开始听按键；再点一次取消。 */
+    private void compat$captureRadarKey(RemoteControllerCompat.Type type) {
+        this.radarCapturing = this.radarCapturing == type ? null : type;
+        // 声呐那边正在等按键的话先放开：两条动作不能同时抓同一个按键。
+        if (this.radarCapturing != null) {
+            this.sonarCapturing = null;
+            this.compat$refreshSonarKeys();
+            this.compat$sonarMessage(type == RemoteControllerCompat.Type.WIRELESS
+                    ? "message.firecontrolcompat.select_press_wireless"
+                    : type == RemoteControllerCompat.Type.ADVANCED
+                            ? "message.firecontrolcompat.select_press_advanced"
+                            : "message.firecontrolcompat.select_press_normal");
+        }
+        this.compat$refreshRadarKeys();
+    }
+
+    /** 把手上那件物品登记成雷达开关的一半频点，空手清掉这一半。 */
+    private void compat$bindRadarRedstone(boolean first) {
+        if (this.controllerPos == null) {
+            return;
+        }
+        PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.RadarPowerBindPayload(
+                this.controllerPos, this.controllerSubLevel,
+                first ? com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_WIRELESS_FIRST
+                        : com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_WIRELESS_SECOND,
+                ""));
+        this.compat$sonarMessage("message.firecontrolcompat.select_redstone_bound");
+    }
+
+    /** 给这台计算机的雷达开关登记一个键；空信号清掉。 */
+    private void compat$sendRadarKey(RemoteControllerCompat.Type type, String signal) {
+        if (this.controllerPos == null) {
+            return;
+        }
+        int slot = type == RemoteControllerCompat.Type.WIRELESS
+                ? com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_FULL_KEYBOARD
+                : type == RemoteControllerCompat.Type.ADVANCED
+                        ? com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_WIRELINE_ADVANCED
+                        : com.qkdream.firecontrolcompat.network.RadarPowerBindPayload.SLOT_WIRELINE_NORMAL;
+        PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.RadarPowerBindPayload(
+                this.controllerPos, this.controllerSubLevel, slot, signal == null ? "" : signal));
+    }
+
+    /** 雷达开关那一行在等按键：接下一个键，escape/delete/backspace 交还绑定。 */
+    private boolean compat$takeRadarKey(int keyCode, int scanCode) {
+        RemoteControllerCompat.Type type = this.radarCapturing;
+        this.radarCapturing = null;
+        this.compat$refreshRadarKeys();
+        if (keyCode == 256 || keyCode == 259 || keyCode == 261) {
+            this.compat$sendRadarKey(type, "");
+            this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
+            return true;
+        }
+        String signal = null;
+        try {
+            signal = ControllerKeyMappingCompat.signalForKeyboardKey(type, keyCode, scanCode);
+        } catch (Throwable ignored) {
+            signal = null;
+        }
+        if (signal == null) {
+            this.compat$sonarMessage("message.firecontrolcompat.select_key_unbound");
+            return true;
+        }
+        this.compat$sendRadarKey(type, signal);
+        this.compat$sonarMessage("message.firecontrolcompat.select_bound");
+        return true;
+    }
+
+    /**
+     * Takes the next key press for whichever row is waiting for one.
      *
      * <p>Escape, delete and backspace all hand the binding back, the way the sonar page's own
      * capture does, so a wrong key is not something the crew has to live with.</p>
+     *
+     * <p>雷达开关那一组先问：它和声呐那一组不会同时处于抓键状态（抓一边会放开另一边），
+     * 所以这个顺序只是让"最后点的那一行"说了算。</p>
      */
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.podSlotButton != null && this.podSlotButton.visible
+                && (keyCode == 256 || keyCode == 259 || keyCode == 261)
+                && this.esmCapturing == null && this.radarCapturing == null
+                && this.sonarCapturing == null) {
+            this.compat$clearPodSlot();
+            return true;
+        }
+        if (this.esmCapturing != null) {
+            return this.compat$takeEsmKey(keyCode, scanCode);
+        }
+        if (this.radarCapturing != null) {
+            return this.compat$takeRadarKey(keyCode, scanCode);
+        }
         if (this.sonarCapturing == null) {
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
@@ -1225,4 +1800,5 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.compat$sonarMessage("message.firecontrolcompat.select_bound");
         return true;
     }
+
 }

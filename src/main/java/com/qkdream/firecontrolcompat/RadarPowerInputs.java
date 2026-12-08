@@ -1,0 +1,383 @@
+package com.qkdream.firecontrolcompat;
+
+import com.hooya.stabilizedturret.content.controller.BindingRef;
+import com.hooya.stabilizedturret.content.controller.ControllerTracker;
+import com.hooya.stabilizedturret.content.controller.DriveByWireCompat;
+import com.hooya.stabilizedturret.content.controller.RemoteControlTracker;
+import com.hooya.stabilizedturret.content.controller.RemoteControllerCompat;
+import com.hooya.stabilizedturret.content.controller.RemoteInputTracker;
+import com.hooya.stabilizedturret.content.controller.RemoteTerminalDetector;
+import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.qkdream.firecontrolcompat.sonar.SonarLock;
+import com.qkdream.firecontrolcompat.sonar.SonarSelectWireless;
+import com.simibubi.create.Create;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Map;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+
+/**
+ * 用计算机自己那四条输入通道驱动<b>雷达开关</b>。
+ *
+ * <p>逐条照 {@code SonarSelectInputs}：同一张"这台计算机答应什么"的表
+ * （{@link RadarPowerBind}）、同样的三条遥控通道读取方式、同样用 Create 的无线红石网络收
+ * 频点脉冲，只在"按下去"那一下把动作从 {@code SonarLock.select} 换成
+ * {@link RadarPower#toggle(ServerPlayer, StabilizerControllerBlockEntity, String)}。</p>
+ *
+ * <p>四条路各报各的 {@code via=}：{@code wireline-normal} / {@code wireline-advanced} /
+ * {@code full-keyboard} / {@code wireless-redstone}。现场判据就是看这一行 —— 绑的是哪条路，
+ * 日志里就该出现哪个值。</p>
+ *
+ * <p>什么都没绑的计算机每 tick 只看一眼就放过（{@link RadarPowerBind.Input#configured()}），
+ * 所以一整个世界都不用这个功能时几乎没有开销。</p>
+ */
+@EventBusSubscriber(modid = FireControlCompat.MOD_ID)
+public final class RadarPowerInputs {
+
+    /**
+     * 两次察看之间隔多少 tick。1：计算机自己就是每 tick 读一次遥控键，控制器上的一次轻点可以
+     * 只有一个 tick 宽，跳过 tick 会漏按（声呐那一份的注释里已经踩过这个坑）。
+     *
+     * <p>所以这里不减频，改的是<b>每次察看要做多少事</b>：绑定表按版本号缓存
+     * （{@link #BINDING_CACHE_TICKS}）、只读真的绑了键的通道、一条都没绑的计算机连
+     * {@code SESSIONS} 都不进。</p>
+     */
+    private static final int PERIOD = 1;
+
+    /**
+     * 绑定表最多缓存多少 tick 再重读一次。
+     *
+     * <p>{@code RadarPowerBind.of} 要走一次 {@code SavedData} 查找 + 计算机身份键，每 tick 每台
+     * 计算机都做，在"一整个世界几十台"时就不是零成本。设置页写绑定时会推一次版本号
+     * （{@link RadarPowerBind#version()}），所以正常情况下改完立刻生效，这个时间只是兜底。</p>
+     */
+    private static final int BINDING_CACHE_TICKS = 20;
+
+    /** 日志里的来源名，正好是验收点名的那四个值。 */
+    private static final String VIA_WIRELESS = "wireless-redstone";
+    private static final String VIA_NORMAL = "wireline-normal";
+    private static final String VIA_ADVANCED = "wireline-advanced";
+    private static final String VIA_FULL_KEYBOARD = "full-keyboard";
+
+    /**
+     * (计算机, 动作) -> 会话。1.80.1 起每条动作各有自己的接收器与按压缓存，所以键是两级的：
+     * 同一台计算机的"雷达开关"和"阻塞干扰"可以绑不同的频点、不同的键，互不干扰。
+     */
+    private static final Map<StabilizerControllerBlockEntity,
+            Map<com.qkdream.firecontrolcompat.esm.BindAction, Session>> SESSIONS = new IdentityHashMap<>();
+
+    /** 每个动作都按同一套流程走；4 个 ESM 动作 + 雷达开关。 */
+    private static final com.qkdream.firecontrolcompat.esm.BindAction[] ACTIONS =
+            com.qkdream.firecontrolcompat.esm.BindAction.values();
+
+    /** 上一次遍历到的关卡（给 {@code EsmBarrage.sweep} 用，不额外遍历世界）。 */
+    private static final java.util.List<Level> LEVELS_HINT = new java.util.ArrayList<>();
+
+    /** 一台计算机答应什么：它的接收器，以及上一次看时三个键各自按下没有。 */
+    private static final class Session {
+
+        private final SonarSelectWireless wireless;
+        private ItemStack first = ItemStack.EMPTY;
+        private ItemStack second = ItemStack.EMPTY;
+        private boolean normalPressed;
+        private boolean advancedPressed;
+        private boolean keyboardPressed;
+        /** 上一次读到的绑定，以及它的版本号/时刻 —— 见 {@link #BINDING_CACHE_TICKS}。 */
+        private RadarPowerBind.Input input = RadarPowerBind.plain();
+        private long inputVersion = -1L;
+        private long inputAt;
+
+        private Session(SonarSelectWireless wireless) {
+            this.wireless = wireless;
+        }
+    }
+
+    private RadarPowerInputs() {
+    }
+
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+        if (server == null || server.getTickCount() % PERIOD != 0) {
+            return;
+        }
+        try {
+            tick();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void tick() {
+
+        for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
+            try {
+                tick(controller);
+            } catch (Throwable ignored) {
+            }
+        }
+        for (Iterator<Map.Entry<StabilizerControllerBlockEntity,
+                Map<com.qkdream.firecontrolcompat.esm.BindAction, Session>>> iterator =
+                SESSIONS.entrySet().iterator(); iterator.hasNext(); ) {
+            Map.Entry<StabilizerControllerBlockEntity,
+                    Map<com.qkdream.firecontrolcompat.esm.BindAction, Session>> entry = iterator.next();
+            if (!alive(entry.getKey())) {
+                // 成对注销：每个动作的接收器都要从网络里摘掉。
+                for (Session session : entry.getValue().values()) {
+                    unregister(entry.getKey(), session);
+                }
+                iterator.remove();
+            }
+        }
+    }
+
+    private static void tick(StabilizerControllerBlockEntity controller) {
+        if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
+            return;
+        }
+        Level level = controller.getLevel();
+        if (level.isClientSide) {
+            return;
+        }
+        long started = PerfProbe.RADAR_POWER_INPUTS.begin();
+        try {
+            long now = tickOf(level);
+            long version = RadarPowerBind.version();
+            Map<com.qkdream.firecontrolcompat.esm.BindAction, Session> sessions =
+                    SESSIONS.computeIfAbsent(controller, key -> new IdentityHashMap<>());
+            if (!LEVELS_HINT.contains(level)) {
+                LEVELS_HINT.clear();
+                LEVELS_HINT.add(level);
+            }
+            // 固定的 5 个动作，逐条走一遍；一条都没绑的动作在这里只花一次 configured() 判断。
+            for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
+                try {
+                    tickAction(controller, level, sessions, action, now, version);
+                } catch (Throwable ignored) {
+                    // 一条动作失败不该让其它动作停摆
+                }
+            }
+        } finally {
+            PerfProbe.RADAR_POWER_INPUTS.record(started);
+        }
+    }
+
+    /** 单台计算机的单个动作：绑定缓存 → 会话 → 频点 → 三通道。 */
+    private static void tickAction(StabilizerControllerBlockEntity controller, Level level,
+            Map<com.qkdream.firecontrolcompat.esm.BindAction, Session> sessions,
+            com.qkdream.firecontrolcompat.esm.BindAction action, long now, long version) {
+        Session session = sessions.get(action);
+        RadarPowerBind.Input input;
+        if (session != null && session.inputVersion == version
+                && now - session.inputAt < BINDING_CACHE_TICKS) {
+            // 绑定没变：一次 SavedData 查找都省掉。
+            input = session.input;
+        } else {
+            input = RadarPowerBind.of(level, controller, action);
+        }
+        if (session == null) {
+            if (!input.configured()) {
+                return;
+            }
+            session = new Session(new SonarSelectWireless(controller,
+                    () -> onWireless(controller, action)));
+            sessions.put(action, session);
+        }
+        session.input = input;
+        session.inputVersion = version;
+        session.inputAt = now;
+        holdFrequency(controller, session, input, action);
+        watch(controller, session, input, action);
+    }
+
+    private static long tickOf(Level level) {
+        try {
+            return level == null ? 0L : level.getGameTime();
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    /**
+     * 把接收器压到操作手绑的那对频点上，绑的东西一变就重挂。
+     *
+     * <p>接收器本身是 {@code SonarSelectWireless}：它就是一个 {@code IRedstoneLinkable}，
+     * 频点对和上升沿语义与火控学自己的接收器完全一样，只是回调换成了"拨雷达开关"。
+     * 两条动作各挂各的接收器，所以它们可以绑同一对频点也可以绑不同的，互不影响。</p>
+     */
+    private static void holdFrequency(StabilizerControllerBlockEntity controller, Session session,
+            RadarPowerBind.Input input, com.qkdream.firecontrolcompat.esm.BindAction action) {
+        ItemStack first = input.first();
+        ItemStack second = input.second();
+        if (ItemStack.matches(first, session.first) && ItemStack.matches(second, session.second)) {
+            return;
+        }
+        Level level = controller.getLevel();
+        unregister(level, session);
+        session.wireless.setFrequency(true, first);
+        session.wireless.setFrequency(false, second);
+        session.first = first.copy();
+        session.second = second.copy();
+        register(level, session);
+        FireControlCompat.LOGGER.info(
+                "radar power bind: wireless freq={} listening={} be={}",
+                RadarPowerBind.describe(first, second), session.wireless.hasFrequency(),
+                controller.getBlockPos().toShortString());
+    }
+
+    /**
+     * 三条遥控通道各看一遍，按下那一下拨开关。
+     *
+     * <p>只读<b>真的绑了键</b>的通道：一台只绑了无线红石的计算机不该每 tick 去问三个终端，
+     * 而一个键都没绑时这里一次外部调用都不发。这是"每 tick 全量遍历"最便宜也最安全的收法 ——
+     * 采样率不变（轻点不会漏），少掉的全是没用的查询。</p>
+     */
+    private static void watch(StabilizerControllerBlockEntity controller, Session session,
+            RadarPowerBind.Input input, com.qkdream.firecontrolcompat.esm.BindAction action) {
+        if (input.normalKey().isEmpty() && input.advancedKey().isEmpty()
+                && input.wirelessKey().isEmpty()) {
+            session.normalPressed = false;
+            session.advancedPressed = false;
+            session.keyboardPressed = false;
+            return;
+        }
+        Level level = controller.getLevel();
+        session.normalPressed = watch(controller, level, RemoteControllerCompat.Type.NORMAL,
+                input.normalKey(), session.normalPressed, VIA_NORMAL, action);
+        session.advancedPressed = watch(controller, level, RemoteControllerCompat.Type.ADVANCED,
+                input.advancedKey(), session.advancedPressed, VIA_ADVANCED, action);
+        session.keyboardPressed = watch(controller, level, RemoteControllerCompat.Type.WIRELESS,
+                input.wirelessKey(), session.keyboardPressed, VIA_FULL_KEYBOARD, action);
+    }
+
+    /**
+     * 那个键现在按着没有，读法和计算机自己的动作一样：这一类遥控器要有一个"立着的"终端，
+     * 键要么由那个终端报上来，要么由开着它的客户端说按下。
+     */
+    private static boolean watch(
+            StabilizerControllerBlockEntity controller,
+            Level level,
+            RemoteControllerCompat.Type type,
+            String key,
+            boolean wasPressed,
+            String via,
+            com.qkdream.firecontrolcompat.esm.BindAction action) {
+        boolean pressed = false;
+        if (level != null && key != null && !key.isEmpty() && DriveByWireCompat.isAvailable()) {
+            try {
+                BindingRef hub = controller.getBinding(RemoteTerminalDetector.slotFor(type));
+                if (hub != null && RemoteTerminalDetector.hasTerminal(controller, level, type)) {
+                    pressed = DriveByWireCompat.signal(DriveByWireCompat.signals(level, hub.pos()), key) > 0
+                            || RemoteInputTracker.isPressed(controller, type, key);
+                }
+            } catch (Throwable ignored) {
+                pressed = false;
+            }
+        }
+        if (action != null && action.level()) {
+            // 电平动作：按住即开、松手即关（不是上升沿）。
+            if (pressed) {
+                com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, type), via);
+            } else if (wasPressed) {
+                com.qkdream.firecontrolcompat.esm.EsmBarrage.release(operatorOf(controller, type));
+            }
+        } else if (pressed && !wasPressed) {
+            trigger(controller, type, via, action);
+        }
+        return pressed;
+    }
+
+    /** 无线红石收到一个脉冲（频点绑定的是哪一个动作，就触发哪一个）。 */
+    private static void onWireless(StabilizerControllerBlockEntity controller,
+            com.qkdream.firecontrolcompat.esm.BindAction action) {
+        if (action != null && action.level()) {
+            com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, null), VIA_WIRELESS);
+            return;
+        }
+        trigger(controller, null, VIA_WIRELESS, action);
+    }
+
+    /**
+     * 一次边沿触发：先算人（驱动这台计算机的人，没就退回坐席上的人），再按动作分发。
+     *
+     * <p>{@code RADAR_POWER} 走的还是 {@link RadarPower#toggle}，所以雷达开关的行为与 1.80 一致；
+     * 另外四条 ESM 动作分别落到 {@code EsmJamming} / {@code EsmBarrage}。</p>
+     */
+    private static void trigger(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type, String via,
+            com.qkdream.firecontrolcompat.esm.BindAction action) {
+        try {
+            ServerPlayer operator = operatorOf(controller, type);
+            com.qkdream.firecontrolcompat.esm.BindAction wanted = action == null
+                    ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action;
+            FireControlCompat.LOGGER.info("bind: action={} via={}", wanted.id(), via);
+            switch (wanted) {
+                case RADAR_POWER -> RadarPower.toggle(operator, controller, via);
+                case ESM_DECEIVE -> com.qkdream.firecontrolcompat.esm.EsmJamming.deceive(operator);
+                case ESM_BARRAGE -> com.qkdream.firecontrolcompat.esm.EsmBarrage
+                        .toggle(operator, via);
+                default -> {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 按键的人先算：驱动那台计算机的人才是按下去的人；没有就退回坐在它操作席上的人。 */
+    private static ServerPlayer operatorOf(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type) {
+        try {
+            ServerPlayer operator = null;
+            if (type != null) {
+                operator = RemoteControlTracker.findActivePlayer(controller, type);
+            }
+            if (operator == null) {
+                operator = SonarLock.operatorOf(controller);
+            }
+            return operator;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean alive(StabilizerControllerBlockEntity controller) {
+        if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
+            return false;
+        }
+        for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
+            if (RadarPowerBind.of(controller.getLevel(), controller, action).configured()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void register(Level level, Session session) {
+        if (level == null || level.isClientSide || !session.wireless.hasFrequency()) {
+            return;
+        }
+        try {
+            Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, session.wireless);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void unregister(Level level, Session session) {
+        if (level == null || level.isClientSide || session == null) {
+            return;
+        }
+        try {
+            Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, session.wireless);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void unregister(StabilizerControllerBlockEntity controller, Session session) {
+        unregister(controller == null ? null : controller.getLevel(), session);
+    }
+}

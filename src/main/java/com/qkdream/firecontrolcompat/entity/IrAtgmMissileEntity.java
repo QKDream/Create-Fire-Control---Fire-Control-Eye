@@ -58,6 +58,17 @@ public class IrAtgmMissileEntity extends InfraredMissileEntity {
             base = null;
         }
         try {
+            // The television shot is the one mode that is <b>not</b> an attack profile: the round is
+            // steered by the gunner through 火控's own television input packet, so the automatic legs
+            // are skipped entirely and the only aim point is the one the gunner is holding (see
+            // IrAtgm#tvAimPoint). With no gunner and no input the round keeps the line it was
+            // released on - the flat direct shot 1.80 already flew - which is why null falls back to
+            // the base answer rather than to an invented point.
+            if (IrAtgm.isTv(this)) {
+                Vec3 steer = IrAtgm.tvAimPoint(this);
+                IrAtgm.applySpeed(this);
+                return steer != null ? steer : base;
+            }
             Vec3 aim = IrAtgm.topAttackPoint(this, base);
             IrAtgm.applySpeed(this);
             return aim;
@@ -79,6 +90,46 @@ public class IrAtgmMissileEntity extends InfraredMissileEntity {
     @Override
     protected int maxLifetimeTicks() {
         return IR_ATGM_LIFETIME_TICKS;
+    }
+
+    /**
+     * 电视制导这一发<b>不走近炸</b>：TV 是直飞撞击，靠 {@code IrAtgm} 的接触扫描引爆。
+     *
+     * <p>近炸半径是包体在首 tick 采样的（{@code launchSettingsCaptured}），而电视会话在
+     * {@code addFreshEntity} 之前就已经打在持久化数据里了，所以这里能读到。返回 0 等于把这个
+     * 圆的引信关掉，但仍保留 {@code SAFETY_FUSE_DISTANCE=40} 的保险（那是"飞行距离"判定，
+     * 与半径无关）。</p>
+     */
+    @Override
+    protected double initialProximityRadius() {
+        try {
+            if (IrAtgm.isTv(this)) {
+                return 0.0D;
+            }
+        } catch (Throwable ignored) {
+            // 读不到会话状态就按普通弹处理
+        }
+        return super.initialProximityRadius();
+    }
+
+    /**
+     * Every way a round leaves the world, not only the one that explodes.
+     *
+     * <p>The lifetime expiring, a chunk unload, a {@code /kill} and the cook-off pass all discard the
+     * round without reaching {@link #detonate}, and a television gunner whose round is removed that
+     * way would be left holding a camera on nothing. The television session is therefore closed
+     * here as well; it is idempotent, so the detonation path above keeps the more precise reason.</p>
+     */
+    @Override
+    public void remove(net.minecraft.world.entity.Entity.RemovalReason reason) {
+        try {
+            if (IrAtgm.isTv(this) && this.level() != null && !this.level().isClientSide()) {
+                IrAtgm.endTvGuidance(this, "removed:" + reason);
+            }
+        } catch (Throwable ignored) {
+            // the round must still be removable
+        }
+        super.remove(reason);
     }
 
     @Override
@@ -111,7 +162,29 @@ public class IrAtgmMissileEntity extends InfraredMissileEntity {
             return;
         }
         Vec3 at = position;
-        boolean heat = IrAtgm.isTopAttack(this);
+        // 破甲链路：锁定模式（攻顶）本来就走 HEAT；电视模式是直飞撞击，但<b>后效必须是同一套</b>
+        // （同一个 AtgmBoom 爆炸 + 同一个 IrAtgm.heatWarhead 金属射流），所以这里把 TV 也判成 heat。
+        // 引爆时机由 IrAtgm 的接触扫描决定，与打哪条链路无关。
+        boolean heat = IrAtgm.isTopAttack(this) || IrAtgm.isTv(this);
+        try {
+            if (IrAtgm.isTv(this)) {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info("ir-atgm tv: impact effect=heat kind={} dist={}",
+                        cause, String.format(java.util.Locale.ROOT, "%.1f",
+                                this.firecontrolcompat$flightDistance()));
+            }
+        } catch (Throwable ignored) {
+            // 一行证据不值得打断战斗部
+        }
+        // A television session ends here, before the warhead: the gunner's camera has to be handed
+        // back while his round still has a position to report, and a round that goes off must not
+        // leave him looking through a missile that no longer exists.
+        try {
+            if (IrAtgm.isTv(this)) {
+                IrAtgm.endTvGuidance(this, "detonated:" + cause);
+            }
+        } catch (Throwable ignored) {
+            // a session that cannot be closed must not cost the crew the warhead
+        }
         AtgmBoom.detonate(this, at, cause, heat);
         if (heat && at != null) {
             IrAtgm.heatWarhead(this, at);

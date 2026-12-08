@@ -182,7 +182,7 @@ public final class InFlightRounds {
                 if (!(round.level() instanceof ServerLevel level) || MathIntercept.rootOf(level) != root) {
                     continue;
                 }
-                if (MathMissileMirror.contains(round)) {
+                if (com.hooya.stabilizedturret.content.controller.MathematicalMissileManager.contains(round)) {
                     // Captured by fire control: the mathematical pass owns it (see the class doc).
                     continue;
                 }

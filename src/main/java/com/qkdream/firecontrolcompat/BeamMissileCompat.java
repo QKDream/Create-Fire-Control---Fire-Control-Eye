@@ -235,7 +235,11 @@ public final class BeamMissileCompat {
     }
 
     public static boolean isLoiteringMunition(ItemStack stack) {
-        return stack != null && !stack.isEmpty() && stack.getItem() == BeamMissileRegistry.LOITERING_MUNITION.get();
+        // TEMP-DISABLED(loitering): the small loitering munition is no longer registered at all
+        // (see BeamMissileRegistry), so nothing can be one. Kept as a method rather than deleted so
+        // the loader and fire paths above and below still compile unchanged and answering "no" is
+        // the whole of the change here.
+        return false;
     }
 
     public static ItemStack heldItem(Entity entity) {
@@ -390,7 +394,18 @@ public final class BeamMissileCompat {
          * family - the base mount, the left/right pair and the four third_h variants - accepts it
          * with the capacity that launcher really has.
          */
+        try {
+            ItemStack probeHeld = heldItem(entity);
+            FireControlCompat.LOGGER.info("aa-load: enter pos={} held={} aaLauncher={}",
+                    BlockPos.containing(x, y, z),
+                    probeHeld == null || probeHeld.isEmpty() ? "empty" : itemIdOf(probeHeld),
+                    isAirDefenceLauncher(world, BlockPos.containing(x, y, z)));
+        } catch (Throwable ignored) {
+            // 探针失败不影响装填
+        }
         ItemStack held = heldItem(entity);
+        // RETIRED(1.80): 「指令线红外弹」的独立装填分支已移除（物品也删了）。
+        // 下面恢复为该功能接入之前的原样。
         if (!isInfraredMissile(held)) {
             return false;
         }
@@ -439,6 +454,10 @@ public final class BeamMissileCompat {
         return true;
     }
 
+    // RETIRED(1.80): firecontrolcompat$loadCommandLink 已随「指令线红外弹」整体移除。
+    // 它只服务那一个物品，物品本身已从注册表删除，留着会编译不过（引用了
+    // BeamMissileRegistry.COMMAND_LINK_IR_MISSILE）。
+
     /**
      * The capacity the launcher itself uses.
      *
@@ -446,35 +465,117 @@ public final class BeamMissileCompat {
      * is two rounds on the left/right pair and four everywhere else, and a launcher this mod has
      * never seen falls back to whatever the procedure that called us assumed.</p>
      */
-    private static double airDefenceCapacity(LevelAccessor world, BlockPos pos, double fallback) {
+    /**
+     * 注册名归一化：小写并去掉下划线。
+     *
+     * <p>面包学 2.7.0 给一批方块换了带下划线的注册名，2.6.9 的老名字仍在：</p>
+     *
+     * <ul>
+     *   <li>防空：{@code antiair_missile_launcher_type_1}、{@code …_type_2_left}、{@code …_type_2_right}、
+     *       {@code …_type_3_green}、{@code …_type_3_sand}（老名 {@code antiairmissilelauncher*}）</li>
+     *   <li>反坦克：{@code antitank_missile_launcher_type_1}、{@code …_type_2_left}、{@code …_type_2_right}、
+     *       {@code …_type_3}、{@code …_type_4}（老名 {@code antitankemissilelauncher*} /
+     *       {@code antitankmissilelauncher*}）</li>
+     * </ul>
+     *
+     * <p>同一个方块在两个版本里字符串完全不同，所以凡是"按注册名认方块"的地方都先过这里，
+     * 新旧命名都能命中，认的族本身没有变。</p>
+     */
+    public static String normalizeId(String path) {
+        return path == null ? "" : path.toLowerCase(java.util.Locale.ROOT).replace("_", "");
+    }
+
+    /** 方块位置的注册 id 路径（不带命名空间），读不到给空串。 */
+    static String blockPathAt(LevelAccessor world, BlockPos pos) {
         try {
-            String path = BuiltInRegistries.BLOCK.getKey(world.getBlockState(pos).getBlock()).getPath();
-            if (path.contains("antiairmissilelauncherleft") || path.contains("antiairmissilelauncherright")) {
-                return 2.0;
-            }
-            if (path.contains("antiairmissilelauncher")) {
-                return 4.0;
-            }
+            return BuiltInRegistries.BLOCK.getKey(world.getBlockState(pos).getBlock()).getPath();
         } catch (RuntimeException | LinkageError ignored) {
-            // a block that cannot name itself keeps the caller's capacity
+            return "";
         }
+    }
+
+    /** 方块位置的归一化注册 id（见 {@link #normalizeId(String)}），读不到给空串。 */
+    public static String normalizedBlockIdAt(LevelAccessor world, BlockPos pos) {
+        return normalizeId(blockPathAt(world, pos));
+    }
+
+    private static double airDefenceCapacity(LevelAccessor world, BlockPos pos, double fallback) {
+        String norm = normalizedBlockIdAt(world, pos);
+        // 左右一对是两发：2.6.9 的 ...left/...right，和 2.7.0 的 ...type_2_left/...type_2_right。
+        if (norm.contains("antiairmissilelauncherleft") || norm.contains("antiairmissilelauncherright")
+                || norm.contains("antiairmissilelaunchertype2left")
+                || norm.contains("antiairmissilelaunchertype2right")) {
+            return 2.0;
+        }
+        if (norm.contains("antiairmissilelauncher")) {
+            return 4.0;
+        }
+        // a block that cannot name itself keeps the caller's capacity
         return fallback > 0.0 ? fallback : 4.0;
     }
 
     /**
-     * Whether the block at a position is one of 面包学's seven air-defense mounts.
+     * Whether the block at a position is one of 面包学's air-defense mounts.
      *
      * <p>The same family 火控学 lists in {@code MianbaoAirDefenseCompat.LAUNCHERS}: the base mount,
-     * the left/right pair and the four {@code third_h} variants. Matched by registry path so a
-     * launcher added by a pack update is accepted without a second list to keep in step.</p>
+     * the left/right pair and the four {@code third_h} variants, plus the five
+     * {@code antiair_missile_launcher_type_*} mounts 2.7.0 added. Matched by normalized registry
+     * path (see {@link #normalizeId(String)}) so a launcher added by a pack update is accepted
+     * without a second list to keep in step.</p>
      */
     private static boolean isAirDefenceLauncher(LevelAccessor world, BlockPos pos) {
-        try {
-            String path = BuiltInRegistries.BLOCK.getKey(world.getBlockState(pos).getBlock()).getPath();
-            return path.contains("antiairmissilelauncher");
-        } catch (RuntimeException | LinkageError ignored) {
+        return normalizedBlockIdAt(world, pos).contains("antiairmissilelauncher");
+    }
+
+    /**
+     * 方块右键装填的<b>独立入口</b>，由 {@code MianbaoLauncherLinkerUseMixin} 在发射器方块的
+     * {@code useWithoutItem} 一开始调用。
+     *
+     * <h2>为什么需要这一层</h2>
+     *
+     * <p>以前装填是靠 {@code @Mixin} 注入 {@code ...reloadProcedure#execute} 的 HEAD 完成的：
+     * 方块右键 → {@code useWithoutItem} → {@code execute} → 我们 cancel 掉它的原生逻辑。2.7.0 把
+     * 这个方法改成了<b>重载</b>：旧的 {@code execute(LevelAccessor, double, double, double, Entity)}
+     * 只剩一句转发到 {@code LegacyPre20261101...}，真正的逻辑搬到带 {@code BlockState} 的 6 参
+     * {@code execute} 里。按方法名写的 {@code @Inject(method = "execute")} 从此同时命中两个重载，
+     * 而 Mixin 在"一个选择器命中了多个目标"时对描述符不匹配的那个只是静默跳过
+     * （{@code CallbackInjector}: {@code if (info.getTargetCount() > 1) return;}），于是注入看起来
+     * 成功、实际没落在方块真正调用的那个 {@code execute} 上，装填入口就整个断了。</p>
+     *
+     * <p>这一层不看对面的方法名：方块自己的 {@code useWithoutItem} 一定先于它的 procedure 执行，
+     * 而且 {@code MianbaoLauncherLinkerUseMixin} 本来就混入了全家 14 个发射器方块。命中本模组
+     * 的弹种时，这里直接把弹塞进发射器自己的 slot 0 并让调用方取消原生逻辑；没命中就返回
+     * {@code false}，调用方原样走它自己的判定（面包学自己的弹种完全不受影响）。</p>
+     */
+    public static boolean tryLoadOnLauncherUse(LevelAccessor world, BlockPos pos, Entity entity) {
+        ItemStack held = heldItem(entity);
+        String block = blockIdAt(world, pos);
+        String norm = normalizedBlockIdAt(world, pos);
+        // 归一化后比较：antiair_missile_launcher_type_* 与 antiairmissilelauncher* 同族，
+        // antitank_missile_launcher_type_* 与 antitankemissile/missilelauncher* 同族。
+        boolean airDefence = norm.contains("antiairmissilelauncher");
+        boolean antiTank = norm.contains("antitankmissilelauncher") || norm.contains("antitankemissilelauncher");
+        boolean silo = norm.contains("groundmissilelauncherhead");
+        if (!airDefence && !antiTank && !silo) {
             return false;
         }
+        // 探针：方块交互这一层到底有没有被走到（每条都可以在日志里直接数）。
+        FireControlCompat.LOGGER.info("launcher-use: enter block={} normalized={} pos={} held={} aa={} at={} silo={}",
+                block, norm, pos, held == null || held.isEmpty() ? "empty" : itemIdOf(held),
+                airDefence, antiTank, silo);
+        if (held == null || held.isEmpty()) {
+            return false;
+        }
+        if (airDefence) {
+            // 防空发射器：容量 4（和原生 procedure 的上限一致，airDefenceCapacity 还会按变体再核一次）。
+            return tryLoadAntiAir(world, pos.getX(), pos.getY(), pos.getZ(), entity, 4.0);
+        }
+        if (silo) {
+            // 垂直发射井：重型防空弹，容量一，和 GroundMissileLauncherLoadMixin 走同一个入口。
+            return HeavyAirDefenseCompat.tryLoadSilo(world, pos.getX(), pos.getY(), pos.getZ(), entity);
+        }
+        // 反坦克发射器：和 AtgmLauncherLoadMixin 原来传的两个 4.0 保持一致。
+        return tryLoadAtgm(world, pos.getX(), pos.getY(), pos.getZ(), entity, 4.0, 4.0);
     }
 
     /** The stack size in the launcher's own slot zero, or {@code -1} when there is no container. */
@@ -600,9 +701,25 @@ public final class BeamMissileCompat {
                 return 2;
             }
         } catch (Throwable ignored) {
-            // not one of ours, or the pack is missing: no capacity
+            // not one of ours, or the pack is missing: fall through to the name test
         }
-        return 0;
+        /*
+         * 新分支（2.7.0 换名）：上面的 identity 名单只认得 2.6.9 那 8 个方块，而 2.7.0 把反坦克
+         * 发射器注册成 antitank_missile_launcher_type_{1,2_left,2_right,3,4} —— 方块实例完全不同，
+         * identity 全部落空、容量返回 0，装填就被判成 "not-an-atgm-launcher"。
+         * 这里按归一化注册名认族，容量仍沿用原来那张表：
+         *   单管/双管（type_1、type_2_*）= 4，三管/四管（type_3、type_4）= 2。
+         * 认哪些族没有变，只是同一族的新名字也能命中。
+         */
+        String norm = normalizedBlockIdAt(world, pos);
+        if (!norm.contains("antitankmissilelauncher") && !norm.contains("antitankemissilelauncher")) {
+            return 0;
+        }
+        if (norm.contains("erxing") || norm.contains("sanxing") || norm.contains("sixing")
+                || norm.endsWith("type3") || norm.endsWith("type4")) {
+            return 2;
+        }
+        return 4;
     }
 
     /**
@@ -738,6 +855,13 @@ public final class BeamMissileCompat {
     private static boolean loadIrAtgm(LevelAccessor world, BlockPos pos, Entity entity) {
         ItemStack held = heldItem(entity);
         int capacity = atgmLauncherCapacity(world, pos);
+        // 结果日志（每次右键一行，天然限频）：原始注册名 + 归一化名 + 判定结果。
+        try {
+            FireControlCompat.LOGGER.info("atgm-launcher: block={} normalized={} ok={} cap={}",
+                    blockIdAt(world, pos), normalizedBlockIdAt(world, pos), capacity > 0, capacity);
+        } catch (Throwable ignored) {
+            // 日志失败不影响装填
+        }
         if (capacity <= 0) {
             reportIrAtgmLoad(world, pos, held, "false", "none", 0, 0, false, 0, false, "not-an-atgm-launcher");
             return false;
@@ -1656,6 +1780,103 @@ public final class BeamMissileCompat {
         return true;
     }
 
+    /** How far down the sight ray an unlocked shot looks for something to aim at, in blocks. */
+    private static final double TV_AIM_RANGE = 400.0D;
+
+    /**
+     * The point an <b>unlocked</b> infrared anti-tank shot is aimed at: where the sight ray lands.
+     *
+     * <h2>Which ray</h2>
+     *
+     * <p>The gunner's crosshair, as the fire control computer already publishes it: the bound
+     * computer's own measured aim direction ({@code getMeasuredAimDirection}), cast from the muzzle.
+     * That is the same direction the turret is being driven to, so a shot taken while the sight is
+     * being swung goes where the sight is pointing rather than where the launcher happens to face -
+     * which is the whole of "没有锁定也能打，飞向准星".</p>
+     *
+     * <p>A launcher with no computer bound falls back to its own tube line, projected out of the
+     * Sable plot it stands on, exactly like the release direction is: a physical launcher always
+     * points somewhere, and a shot fired off it should go there.</p>
+     *
+     * <h2>Which point on it</h2>
+     *
+     * <p>The ray is clipped against the world and the hit is used; a ray that reaches nothing (sky,
+     * an unloaded chunk) is answered with a point {@link #TV_AIM_RANGE} blocks out. That is the same
+     * rule the pack's own television-guided round uses - a fixed reach along the line of sight when
+     * there is nothing to hit - and it means the round always has a point to fly at.</p>
+     *
+     * <p>The answer is converted back into the launcher's own space, because that is the space the
+     * round is spawned in and the space {@link IrAtgm#armAtgmTv} stores (see {@link #releaseAim},
+     * which does the same thing for a real designation).</p>
+     *
+     * @return the aim point, or {@code null} when there is no level to cast the ray in
+     */
+    private static Vec3 tvAimPoint(LevelAccessor world, BlockPos pos, Vec3 muzzle, Direction direction) {
+        if (!(world instanceof Level level) || muzzle == null) {
+            return null;
+        }
+        Vec3 dir = null;
+        try {
+            for (StabilizerControllerBlockEntity controller : controllersBinding(level, pos)) {
+                // The direction the sight is asking the mount to point at, in world space.
+                Vec3 measured = controller.getMeasuredAimDirection();
+                if (measured != null && measured.lengthSqr() > 1.0E-6D) {
+                    dir = measured.normalize();
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // no readable computer: the tube's own line answers below
+        }
+        Vec3 worldMuzzle = muzzle;
+        try {
+            Vec3 projected = SubLevelPositions.worldPosition(level, muzzle);
+            if (projected != null) {
+                worldMuzzle = projected;
+            }
+        } catch (Throwable ignored) {
+            // a muzzle that cannot be projected is already in world space
+        }
+        if (dir == null) {
+            Vec3 tube = new Vec3(direction.getStepX(), direction.getStepY(), direction.getStepZ());
+            if (tube.lengthSqr() < 1.0E-8D) {
+                tube = new Vec3(0.0D, 0.0D, 1.0D);
+            }
+            Vec3 worldForward = worldMuzzle.add(tube);
+            try {
+                // Projecting the second point rather than rotating the vector is what keeps a
+                // launcher on a pitched or rolled Sable hull honest: the two world points differ by
+                // the pose, and their difference is the tube's real world line.
+                Vec3 projected = SubLevelPositions.worldPosition(level, muzzle.add(tube));
+                if (projected != null) {
+                    worldForward = projected;
+                }
+            } catch (Throwable ignored) {
+                // the unprojected tube line is the fallback
+            }
+            Vec3 line = worldForward.subtract(worldMuzzle);
+            dir = (line.lengthSqr() < 1.0E-8D ? tube : line).normalize();
+        }
+        Vec3 end = worldMuzzle.add(dir.scale(TV_AIM_RANGE));
+        Vec3 hit = end;
+        try {
+            net.minecraft.world.phys.BlockHitResult clip = level.clip(
+                    new net.minecraft.world.level.ClipContext(
+                            worldMuzzle, end,
+                            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+                            net.minecraft.world.level.ClipContext.Fluid.NONE,
+                            net.minecraft.world.phys.shapes.CollisionContext.empty()));
+            if (clip != null
+                    && clip.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
+                hit = clip.getLocation();
+            }
+        } catch (Throwable ignored) {
+            // a level that cannot be clipped gets the fixed-reach point
+        }
+        Vec3 local = toLauncherSpace(world, pos, hit);
+        return local == null ? hit : local;
+    }
+
     private static boolean fireIrAtgm(LevelAccessor world, BlockPos pos, boolean specialMuzzle) {
         if (!(world instanceof ServerLevel lockLevel)) {
             return false;
@@ -1676,19 +1897,31 @@ public final class BeamMissileCompat {
         Vec3 locked = lock == null ? null : lock.point();
         int held = irAtgmRounds(world, pos);
         String via = firePath();
-        if (locked == null) {
-            // A trigger held down, or a computer walking a launcher list, calls this many times a
-            // tick: the refusal is real news once, not 20 times.
+        // TASK 1.80: no electro-optical lock no longer refuses the shot.
+        //
+        // Holding the round on the rail with `refused reason=no-lock` is right for a top attack round
+        // - it would climb over nothing and dive on nothing - and wrong for the user's new request:
+        // fire it without locking anything and have it fly at the sight like a television-guided
+        // missile. So the mode is decided here, once, at the rail:
+        //
+        //   mode=lock - a designation was found. Nothing below changes: top attack, geometric centre,
+        //               the off-the-rail window, the four legs. This is the 1.70.6 path exactly,
+        //               which is why the old `locked == null` early return became a last-resort
+        //               fallback rather than the whole answer.
+        //   mode=tv   - nothing was designated. The point is where the sight ray lands (see
+        //               #tvAimPoint), no entity is bound, and the round flies the flat direct leg at
+        //               that point instead of the pop-up (see IrAtgm#armAtgmTv).
+        boolean tv = locked == null;
+        Vec3 aimPoint = tv ? tvAimPoint(world, pos, muzzle, direction) : locked;
+        if (aimPoint == null) {
+            // Neither a designation nor a ray: there is no level behind the block (a read made on the
+            // client). A trigger held down, or a computer walking a launcher list, calls this many
+            // times a tick, so the refusal is real news once, not twenty times.
             if (lockRefusalIsNews(pos)) {
                 FireControlCompat.LOGGER.info(
                         "{}ir-atgm fire: refused reason=no-lock spots={} route=ground via={} rounds={}"
                                 + " seeker=none pos={}",
                         PREFIX, laserSpots(), via, held, pos.toShortString());
-                for (net.minecraft.server.level.ServerPlayer player : lockLevel.players()) {
-                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= 256.0D) {
-                        message(player, "需要光电锁定");
-                    }
-                }
             }
             return true;
         }
@@ -1703,7 +1936,7 @@ public final class BeamMissileCompat {
                     PREFIX, via, lockName, held, pos.toShortString());
             return false;
         }
-        Release aim = releaseAim(world, pos, muzzle, direction, locked);
+        Release aim = releaseAim(world, pos, muzzle, direction, aimPoint);
         round.markLaunchSource(pos);
         markLaunchSubLevel(round, lockLevel, pos);
         round.setPos(muzzle.x, muzzle.y, muzzle.z);
@@ -1711,12 +1944,27 @@ public final class BeamMissileCompat {
         round.setBaseDamage(20.0F);
         round.setSilent(true);
         MissileGuidanceData.copyFromLauncher(world, pos, round);
-        IrAtgm.armAtgm(round, locked);
+        if (tv) {
+            IrAtgm.armAtgmTv(round, aimPoint);
+        } else {
+            IrAtgm.armAtgm(round, locked);
+        }
         boolean added = lockLevel.addFreshEntity(round);
+        // The television shot hands the gunner the picture and the stick: the session is opened on
+        // the tick the round exists, so the camera is already on it when the first input packet
+        // arrives. A shot that cannot find a gunner still flies; it just flies itself
+        // (see IrAtgm#beginTvGuidance).
+        if (tv) {
+            IrAtgm.beginTvGuidance(round, lockLevel, pos);
+        }
         // The round is in the world now; the interception sweep may judge it from the next tick on
         // (its first twenty ticks are its birth grace window, see InFlightRounds#GUARD_TICKS).
         com.qkdream.firecontrolcompat.missile.InFlightRounds.track(round);
-        IrAtgm.reportLaunch(round, locked, true);
+        if (tv) {
+            IrAtgm.reportLaunchTv(round, aimPoint);
+        } else {
+            IrAtgm.reportLaunch(round, locked, true);
+        }
         playLaunchSound(world, pos, 5.0F, 0.8F);
         sendBlockUpdated(world, pos);
         reportIrSeekerFire(world, pos, muzzle, aim);
@@ -1735,17 +1983,24 @@ public final class BeamMissileCompat {
         // onto an infrared contact - that release belongs to the air-defence round.
         // `top-attack=` says which profile was armed at the rail: the four leg pop-up, or the flat
         // direct leg a shot inside {@code IrAtgm.CLOSE_TARGET_RANGE} gets.
-        String topAttack = IrAtgm.isCloseTarget(round)
-                ? "flat-close(<=" + (int) IrAtgm.CLOSE_TARGET_RANGE + ")"
-                : "climb->dive";
+        String topAttack = tv
+                ? "flat-direct(tv)"
+                : IrAtgm.isCloseTarget(round)
+                        ? "flat-close(<=" + (int) IrAtgm.CLOSE_TARGET_RANGE + ")"
+                        : "climb->dive";
+        // `mode=` is the field this release is now graded by: `lock` is the 1.70.6 shot, `tv` is the
+        // unlocked one. `aim=` is the point the round was armed with - for a locked shot that is the
+        // designation, for a television shot it is where the sight ray landed. Everything the line
+        // used to print is still printed, so a 1.70.6 log and this one read side by side.
         FireControlCompat.LOGGER.info(
-                "{}ir-atgm fire: via={} route=ground lock={} source={} seeker=none top-attack={}"
+                "{}ir-atgm fire: mode={} via={} route=ground lock={} source={} seeker=none top-attack={}"
                         + " offBoresight={} {} spawn={} type={} tick={}"
-                        + " rounds={}->{} added={} stored=slot0 target={} muzzle={} pos={}",
-                PREFIX, via, lockFamily(lock), lock.detail(), topAttack,
+                        + " rounds={}->{} added={} aim={} muzzle={} pos={}",
+                PREFIX, tv ? "tv" : "lock", via, lockFamily(lock),
+                tv ? "tv-ray" : lock.detail(), topAttack,
                 String.format(java.util.Locale.ROOT, "%.1f", aim.offBoresightDegrees()),
                 aim.offAxis() ? "off-axis" : "boresight", spawnUuid(round), spawnedRoundId(round),
-                spawnedTick(round), held, irAtgmRounds(world, pos), added, locked, muzzle,
+                spawnedTick(round), held, irAtgmRounds(world, pos), added, aimPoint, muzzle,
                 pos.toShortString());
         return added || com.qkdream.firecontrolcompat.missile.MathGuidedMissiles.spawned(round, false);
     }
@@ -1967,48 +2222,17 @@ public final class BeamMissileCompat {
             slot2 -= 1.0;
             nbtPutDouble(world, pos, ATGM_AMMO_KEY_2, slot2);
         }
-        if (loitering) {
-            if (!(world instanceof ServerLevel level)) {
-                return false;
-            }
-            LoiteringMissileEntity missile = BeamMissileRegistry.LOITERING_TANSHE.get().create(level);
-            if (missile == null) {
-                return false;
-            }
-            // Launchers sit on Sable ships: project the muzzle and the launch
-            // direction into world space exactly like the aircraft rack path,
-            // otherwise the missile alternates between sublevel-local and
-            // world velocity every tick and flies the wrong way.
-            Vec3 worldMuzzle = Sable.HELPER.projectOutOfSubLevel(level, muzzle);
-            Vec3 localForward = muzzle.add(direction.getStepX(), direction.getStepY(), direction.getStepZ());
-            Vec3 worldForward = Sable.HELPER.projectOutOfSubLevel(level, localForward);
-            Vec3 worldDirection = worldForward.subtract(worldMuzzle);
-            if (worldDirection.lengthSqr() < 1.0E-8) {
-                worldDirection = new Vec3(direction.getStepX(), direction.getStepY(), direction.getStepZ());
-            }
-            worldDirection = worldDirection.normalize();
-            missile.markLaunchSource(pos);
-            missile.setLaunchProfile(worldDirection, 3.0);
-            missile.setPos(worldMuzzle.x, worldMuzzle.y, worldMuzzle.z);
-            missile.shoot(worldDirection.x, worldDirection.y + 0.05, worldDirection.z, 3.0F, 0.0F);
-            missile.setBaseDamage(20.0F);
-            missile.setSilent(true);
-            MissileGuidanceData.copyFromLauncher(world, pos, missile);
-            markLaunchSubLevel(missile, level, pos);
-            boolean added = level.addFreshEntity(missile);
-            missile.moveTo(worldMuzzle.x, worldMuzzle.y, worldMuzzle.z);
-            Vec3 velocity = missile.getDeltaMovement();
-            missile.setYRot((float) Math.toDegrees(Mth.atan2(velocity.x, velocity.z)));
-            missile.setXRot((float) Math.toDegrees(Mth.atan2(velocity.y, velocity.horizontalDistance())));
-            missile.bindNearestController(level, pos);
-            FireControlCompat.LOGGER.info(
-                    "[firecontrolcompat] loitering munition fired added={} pos={} delta={} removed={}",
-                    added, missile.position(), missile.getDeltaMovement(), missile.isRemoved());
-            nbtPutDouble(world, pos, LOITER_ATGM_AMMO_KEY, Math.max(0.0, loiterAmmo - 1.0));
-        } else {
-            spawnBeamMissile(world, pos, muzzle, direction, 3.0F, BeamMissileRegistry.INFRARED_TANSHE.get(), null);
-            nbtPutDouble(world, pos, IR_ATGM_AMMO_KEY, Math.max(0.0, nbtDouble(world, pos, IR_ATGM_AMMO_KEY) - 1.0));
-        }
+        // TEMP-DISABLED(loitering): the small loitering munition is no longer registered. The branch
+        // that used to release it is kept here as a note rather than as code - its entity holder
+        // (BeamMissileRegistry.LOITERING_TANSHE) is gone, and `loitering` above can never be true now
+        // that BeamMissileCompat#isLoiteringMunition answers false. A launcher that still carries the
+        // old ammo counter simply fires the plain infrared round below.
+        //
+        //   if (loitering) { ... create LOITERING_TANSHE, setLaunchProfile, bindNearestController,
+        //                    spend LOITER_ATGM_AMMO_KEY ... }
+        //   else { the two calls kept below }
+        spawnBeamMissile(world, pos, muzzle, direction, 3.0F, BeamMissileRegistry.INFRARED_TANSHE.get(), null);
+        nbtPutDouble(world, pos, IR_ATGM_AMMO_KEY, Math.max(0.0, nbtDouble(world, pos, IR_ATGM_AMMO_KEY) - 1.0));
         playLaunchSound(world, pos, 5.0F, 0.8F);
         sendBlockUpdated(world, pos);
         return true;

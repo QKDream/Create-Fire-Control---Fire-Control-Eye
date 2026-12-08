@@ -287,7 +287,7 @@ public final class RadarPowerInputs {
                 com.qkdream.firecontrolcompat.esm.EsmBarrage.release(operatorOf(controller, type));
             }
         } else if (pressed && !wasPressed) {
-            trigger(controller, type, via, action);
+            trigger(controller, type, via, action, key);
         }
         return pressed;
     }
@@ -299,7 +299,7 @@ public final class RadarPowerInputs {
             com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, null), VIA_WIRELESS);
             return;
         }
-        trigger(controller, null, VIA_WIRELESS, action);
+        trigger(controller, null, VIA_WIRELESS, action, "");
     }
 
     /**
@@ -310,14 +310,33 @@ public final class RadarPowerInputs {
      */
     private static void trigger(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String via,
-            com.qkdream.firecontrolcompat.esm.BindAction action) {
+            com.qkdream.firecontrolcompat.esm.BindAction action, String key) {
         try {
             ServerPlayer operator = operatorOf(controller, type);
             com.qkdream.firecontrolcompat.esm.BindAction wanted = action == null
                     ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action;
             FireControlCompat.LOGGER.info("bind: action={} via={}", wanted.id(), via);
             switch (wanted) {
-                case RADAR_POWER -> RadarPower.toggle(operator, controller, via);
+                case RADAR_POWER -> {
+                    // 精确单播：同一个键被多台共用时（shared-key>1）只拨其中唯一一台，
+                    // 其余进 others。挑法见 RadarPowerTrigger（先看谁在操作，再按世界中心最近）。
+                    RadarPowerTrigger.Decision decision =
+                            RadarPowerTrigger.decide(controller, type, key);
+                    boolean appliedHere = decision.isApplied() && controller != null
+                            && controller.getBlockPos().equals(decision.applied());
+                    boolean newOn = appliedHere ? !RadarPower.isOn(controller)
+                            : RadarPower.isOn(controller);
+                    FireControlCompat.LOGGER.info(
+                            "radar-power: trigger key={} target={} on={} shared-key={} targets={} "
+                                    + "applied={} others={}",
+                            decision.key() == null || decision.key().isBlank() ? "-" : decision.key(),
+                            controller == null ? "-" : controller.getBlockPos().toShortString(),
+                            newOn ? "on" : "off", decision.sharedKey(), decision.targetsText(),
+                            decision.appliedText(), decision.others());
+                    if (appliedHere) {
+                        RadarPower.toggle(operator, controller, via);
+                    }
+                }
                 case ESM_DECEIVE -> com.qkdream.firecontrolcompat.esm.EsmJamming.deceive(operator);
                 case ESM_BARRAGE -> com.qkdream.firecontrolcompat.esm.EsmBarrage
                         .toggle(operator, via);

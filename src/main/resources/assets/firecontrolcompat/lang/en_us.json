@@ -264,5 +264,12 @@
   "hud.firecontrolcompat.datalink_candidates.line": "Node %s  %sm  band %s",
   "message.firecontrolcompat.pod_selected_pod": "Selected jamming pod (%s) - right-click the fire-control computer to bind",
   "message.firecontrolcompat.pod_selected_controller": "Selected fire-control computer (%s) - right-click the jamming pod to bind",
-  "message.firecontrolcompat.pod_failed": "Jamming pod binding failed (too far / selection expired)"
+  "message.firecontrolcompat.pod_failed": "Jamming pod binding failed (too far / selection expired)",
+  "gui.firecontrolcompat.ecm_bind": "ECM trigger sources",
+  "gui.firecontrolcompat.ecm_bind_none": "This computer has no bindable terminal keys",
+  "gui.firecontrolcompat.ecm_clear_slot": "Clear slot",
+  "gui.firecontrolcompat.ecm_slot_wireless": "Wireless redstone",
+  "gui.firecontrolcompat.ecm_slot_remote1": "Remote 1 (normal)",
+  "gui.firecontrolcompat.ecm_slot_remote2": "Remote 2 (advanced)",
+  "gui.firecontrolcompat.ecm_slot_remote3": "Remote 3 (keyboard)"
 }

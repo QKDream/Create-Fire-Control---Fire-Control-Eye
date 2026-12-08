@@ -320,6 +320,13 @@ public final class RadarPower {
         }
     }
 
+    /** 服务器停掉时把判据的限频表清掉（下一局不要接着上一局的 tick 数判断）。 */
+    @SubscribeEvent
+    public static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
+        SENT.clear();
+        RadarPowerTrigger.clear();
+    }
+
     private static String nameOf(ServerPlayer player) {
         try {
             // 故意不用 getGameProfile().getName()：authlib 的 GameProfile 不在编译期的类路径上，

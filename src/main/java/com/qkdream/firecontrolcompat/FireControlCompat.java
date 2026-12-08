@@ -191,6 +191,13 @@ public final class FireControlCompat {
         // 动作维度的绑定回显（设置页「电子战」区照它画）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmBindSyncPayload::register);
 
+        // ECM 自己的四槽绑定页：C2S 提交/索要回显 + S2C 打开页面并带回候选表。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmBindSetPayload::register);
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmBindSyncPayload::register);
+
+        // ECM 触发源的服务端求值结果（S2C：只发给那台计算机的操作者，驱动 HUD 状态位）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmSignalPayload::register);
+
         // 电子干扰吊舱那一行（C2S 循环/清空 + S2C 回显）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotPayload::register);
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotRequestPayload::register);

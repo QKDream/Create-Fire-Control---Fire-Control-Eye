@@ -36,6 +36,10 @@ public abstract class RadarPowerControllerMixin {
     private void firecontrolcompat$powerOffIsNotActive(CallbackInfoReturnable<Boolean> cir) {
         try {
             StabilizerControllerBlockEntity controller = (StabilizerControllerBlockEntity) (Object) this;
+            // 判据（限频 20 tick）：这个调用点每 tick 会被扫描/RWR/ARM 问很多次，所以 observe 自己
+            // 就带限频表；它顺带把"这个键几台共用"（shared-key）算出来，shared-key>1 时由
+            // RadarPowerInputs 走精确单播，只拨真正被操作的那一台。
+            com.qkdream.firecontrolcompat.RadarPowerTrigger.observe(controller);
             if (!RadarPower.isOff(controller)) {
                 return;
             }

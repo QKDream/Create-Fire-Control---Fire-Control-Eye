@@ -1,0 +1,235 @@
+package com.qkdream.firecontrolcompat.esm;
+
+import com.hooya.stabilizedturret.content.controller.BindingRef;
+import com.hooya.stabilizedturret.content.controller.ControllerTracker;
+import com.hooya.stabilizedturret.content.controller.DriveByWireCompat;
+import com.hooya.stabilizedturret.content.controller.RemoteControllerCompat;
+import com.hooya.stabilizedturret.content.controller.RemoteInputTracker;
+import com.hooya.stabilizedturret.content.controller.RemoteTerminalDetector;
+import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.qkdream.firecontrolcompat.FireControlCompat;
+import com.qkdream.firecontrolcompat.network.EcmSignalPayload;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.world.level.Level;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+
+/**
+ * 用 ECM 自己那四个槽（{@link EcmBind}）驱动 ECM 开关。
+ *
+ * <h2>读法与雷达开关逐条同构，但不共用它的私有 watch</h2>
+ *
+ * <p>四条槽的读法就是 {@code RadarPowerInputs.watch} 里那三行 ——
+ * {@code getBinding(slotFor(type))} + {@code hasTerminal} + 终端信号 / 客户端按压。
+ * 但那一条 <b>6 参带 {@code BindAction} 的重载会顺手触发 ESM 动作</b>（{@code EsmBarrage.hold /
+ * release}），所以这里自己写一份、只读不触发别的动作：ECM 是 ECM，阻塞干扰是阻塞干扰。</p>
+ *
+ * <p>槽与遥控器类型的对应就是验收点名的那张表：{@code remote1→NORMAL}、
+ * {@code remote2→ADVANCED}、{@code remote3→WIRELESS}；{@code wireless} 那一槽只看终端信号
+ * （{@code DriveByWireCompat.signal(...) > 0}），不看客户端按压。</p>
+ *
+ * <h2>频率</h2>
+ *
+ * <p>每 {@link #PERIOD} tick 看一次，遍历 {@link ControllerTracker#loadedControllers()}，
+ * 只处理 {@link EcmBind#slotCount} 大于 0 的计算机 —— 一个四槽都没绑的世界里这条链路几乎不花时间。
+ * 判据日志因此也限频：状态变了就打一行 {@code ecm: eval} + 一行 {@code ecm: trigger}，
+ * 没变就每 {@link #HEARTBEAT} tick 补一行 {@code ecm: eval}（5 秒一行，不会被"掉帧"那种说法打回）。</p>
+ *
+ * <p>HUD 的显示条件不在这一层：{@code EcmState} 只是状态位，屏上那一行仍然由干扰吊舱
+ * （{@code ClientEsmState.mode() == "nojammer"}）决定 —— <b>绑了吊舱才显示</b>这条行为没动。</p>
+ */
+@EventBusSubscriber(modid = FireControlCompat.MOD_ID)
+public final class EcmInputs {
+
+    /** 求值周期（tick）。验收要求 20。 */
+    private static final int PERIOD = 20;
+
+    /** 状态没变时补一行的间隔（tick），5 秒。 */
+    private static final int HEARTBEAT = 100;
+
+    /** 每台计算机上一次的"开/关"。用 IdentityHashMap：键是方块实体本身。 */
+    private static final Map<StabilizerControllerBlockEntity, Boolean> LAST = new IdentityHashMap<>();
+
+    /** 四槽各自的读数。 */
+    public record Eval(boolean wireless, boolean r1, boolean r2, boolean r3) {
+
+        public boolean any() {
+            return this.wireless || this.r1 || this.r2 || this.r3;
+        }
+
+        /** 第一个亮的槽（没有就是 {@code none}），判据里的 {@code source=}。 */
+        public String source() {
+            if (this.wireless) {
+                return "wireless";
+            }
+            if (this.r1) {
+                return "r1";
+            }
+            if (this.r2) {
+                return "r2";
+            }
+            if (this.r3) {
+                return "r3";
+            }
+            return "none";
+        }
+
+        /** 某个来源槽对应的绑定值（没有就是空串）。 */
+        public String keyOf(String source, EcmBind.EcmInput input) {
+            if (input == null || source == null) {
+                return "";
+            }
+            return switch (source) {
+                case "wireless" -> input.wireless();
+                case "r1" -> input.remote1();
+                case "r2" -> input.remote2();
+                case "r3" -> input.remote3();
+                default -> "";
+            };
+        }
+
+        /** 判据里的四个值。 */
+        public String describe() {
+            return "wireless=" + onOff(this.wireless)
+                    + " r1=" + onOff(this.r1)
+                    + " r2=" + onOff(this.r2)
+                    + " r3=" + onOff(this.r3);
+        }
+    }
+
+    private EcmInputs() {
+    }
+
+    /** 判据日志里的开/关写法。 */
+    public static String onOff(boolean value) {
+        return value ? "on" : "off";
+    }
+
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        try {
+            if (event.getServer() == null) {
+                return;
+            }
+            long tick = event.getServer().getTickCount();
+            if (tick % PERIOD != 0L) {
+                return;
+            }
+            tick(tick);
+        } catch (Throwable ignored) {
+            // 一条链路失败不该让服务器 tick 抛出
+        }
+    }
+
+    private static void tick(long tick) {
+        for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
+            try {
+                if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
+                    // 方块实体没了就别再拿着它：这张表是 IdentityHashMap，留着等于不让人回收。
+                    if (controller != null) {
+                        LAST.remove(controller);
+                    }
+                    continue;
+                }
+                Level level = controller.getLevel();
+                if (level.isClientSide) {
+                    continue;
+                }
+                // 一个槽都没绑：这条链路对这台计算机没有意义，连日志都不用打。
+                if (EcmBind.slotCount(level, controller) <= 0) {
+                    LAST.remove(controller);
+                    continue;
+                }
+                evaluate(controller, level, tick);
+            } catch (Throwable ignored) {
+                // 一台失败不影响别的计算机
+            }
+        }
+    }
+
+    /** 单台计算机：读四槽 → 出状态 → 变了就打判据并同步给操作手。 */
+    private static void evaluate(StabilizerControllerBlockEntity controller, Level level, long tick) {
+        EcmBind.EcmInput input = EcmBind.of(level, controller);
+        boolean available = available();
+        // 无线红石那一槽只看终端信号；三条遥控再看"客户端说它按着"。
+        boolean wireless = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
+                input.wireless(), false);
+        boolean r1 = pressed(level, controller, RemoteControllerCompat.Type.NORMAL,
+                input.remote1(), true);
+        boolean r2 = pressed(level, controller, RemoteControllerCompat.Type.ADVANCED,
+                input.remote2(), true);
+        boolean r3 = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
+                input.remote3(), true);
+        Eval eval = new Eval(wireless, r1, r2, r3);
+        boolean state = eval.any();
+        String source = eval.source();
+        String key = eval.keyOf(source, input);
+
+        Boolean last = LAST.get(controller);
+        boolean changed = last == null || last != state;
+        boolean heartbeat = tick % HEARTBEAT == 0L;
+        LAST.put(controller, state);
+
+        if (changed || heartbeat) {
+            FireControlCompat.LOGGER.info(
+                    "ecm: eval controller={} {} state={} source={} unavailable={}",
+                    controller.getBlockPos().toShortString(), eval.describe(), onOff(state), source,
+                    available ? "none" : "all");
+        }
+        if (changed) {
+            FireControlCompat.LOGGER.info(
+                    "ecm: trigger source={} key={} state={} target={}",
+                    source, key == null || key.isBlank() ? "none" : key, onOff(state),
+                    controller.getBlockPos().toShortString());
+        }
+        if (changed || heartbeat) {
+            // 只发给正在用这台计算机的人；没人坐着就不发，HUD 保持上一次的样子。
+            EcmSignalPayload.sendTo(controller, state, source, key, controller.getBlockPos());
+        }
+    }
+
+    /**
+     * 一条通道现在按着没有。
+     *
+     * <p>读法与计算机自己的动作一样：这一类遥控器要有一个"立着的"终端，键要么由那个终端报上来，
+     * 要么由开着它的客户端说按下。{@code drivebywire} 不在（{@link #available()} 为假）时
+     * 四条槽一律记 off —— 这就是"该槽记 off 并标 unavailable"。</p>
+     *
+     * @param withInputTracker 是否也读客户端按压（无线红石槽不读）
+     */
+    private static boolean pressed(Level level, StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type, String key, boolean withInputTracker) {
+        if (key == null || key.isBlank() || !available()) {
+            return false;
+        }
+        try {
+            BindingRef hub = controller.getBinding(RemoteTerminalDetector.slotFor(type));
+            if (hub == null || !RemoteTerminalDetector.hasTerminal(controller, level, type)) {
+                return false;
+            }
+            if (DriveByWireCompat.signal(DriveByWireCompat.signals(level, hub.pos()), key) > 0) {
+                return true;
+            }
+            return withInputTracker && RemoteInputTracker.isPressed(controller, type, key);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** drivebywire 在不在（一次调用，四条槽共用）。 */
+    private static boolean available() {
+        try {
+            return DriveByWireCompat.isAvailable();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 服务器停掉时别把上一次的状态捂着。 */
+    @SubscribeEvent
+    public static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
+        LAST.clear();
+    }
+}

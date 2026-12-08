@@ -112,18 +112,30 @@ public final class EcmState {
      * 由服务器同步的信号状态驱动 ECM（与雷达开关使用同一套绑定：无线红石信号或两种遥控器）。
      *
      * <p>这是 1.80 的主触发路径；J 键只作为"没绑定任何触发源时的手动兜底"保留。</p>
+     *
+     * <p>1.80 ECM 独立绑定起，这一行带上<b>来源槽、键、目标计算机</b>：判据要能分清"是
+     * wireless 那一槽的某个键"还是"3 号遥控器的某个键"，以及是哪一台给出的。</p>
      */
-    public static void setFromSignal(boolean on) {
+    public static void setFromSignal(boolean on, String source, String key,
+            net.minecraft.core.BlockPos target) {
         readConfigOnce();
+        String origin = source == null || source.isBlank() ? "signal" : source;
+        String which = key == null || key.isBlank() ? signalKey : key;
+        String where = target == null ? "-" : target.toShortString();
         if (ecmEnabled == on) {
-            LOGGER.info("ecm: trigger source=signal state={} freq={} changed=false",
-                    on ? "on" : "off", signalKey);
+            LOGGER.info("ecm: trigger source={} key={} state={} target={} changed=false",
+                    origin, which, on ? "on" : "off", where);
             return;
         }
         ecmEnabled = on;
         saveConfig();
-        LOGGER.info("ecm: trigger source=signal state={} freq={} changed=true",
-                on ? "on" : "off", signalKey);
+        LOGGER.info("ecm: trigger source={} key={} state={} target={} changed=true",
+                origin, which, on ? "on" : "off", where);
+    }
+
+    /** 老签名（只有开/关）：来源写作 {@code signal}，其余照旧。 */
+    public static void setFromSignal(boolean on) {
+        setFromSignal(on, "signal", signalKey, null);
     }
 
     public static void toggle() {

@@ -167,6 +167,8 @@ public class FireControlEyeSettingsScreen extends Screen {
     private int rowEsmBarrageT;
     /** 电子干扰吊舱那一行（声呐风格：一行一个值，点一下循环）。 */
     private int rowPodSlot;
+    /** ECM 自己的四槽绑定页入口（一行一个按钮，点了打开 EcmBindScreen）。 */
+    private int rowEcmBind;
     private CompatToggleButton podSlotButton;
     private boolean podSlotRefreshSent;
     private int rowEsmBarrageA;
@@ -334,6 +336,10 @@ public class FireControlEyeSettingsScreen extends Screen {
         y += this.step;
         // 声呐风格的一行：电子干扰吊舱。一个按钮，点一下在 32 格内候选之间循环，ESC/退格清空。
         this.rowPodSlot = y;
+        y += this.step;
+        // ECM 自己的一行：四个槽（wireless / remote1 / remote2 / remote3）存在 EcmBind 里，
+        // 与雷达开关那一组完全独立，所以单独一页；这一行只是入口。
+        this.rowEcmBind = y;
         y += this.step;
 
         // The footer starts under the last row's own height, not under the next row's pitch: the
@@ -518,6 +524,11 @@ public class FireControlEyeSettingsScreen extends Screen {
                 left, this.cy(this.rowPodSlot), sonarThird * 3 + 12, ROW_HEIGHT,
                 this.compat$podSlotText(),
                 button -> this.compat$cyclePodSlot()));
+        // ECM 四槽入口：点一下向服务端要一次回显，回包带着四槽 + 候选表并把 EcmBindScreen 打开。
+        this.addRenderableWidget(new CompatToggleButton(
+                left, this.cy(this.rowEcmBind), sonarThird * 3 + 12, ROW_HEIGHT,
+                Component.translatable("gui.firecontrolcompat.ecm_bind"),
+                button -> this.compat$openEcmBind()));
         if (!this.podSlotRefreshSent && this.controllerPos != null) {
             this.podSlotRefreshSent = true;
             try {
@@ -1417,6 +1428,25 @@ public class FireControlEyeSettingsScreen extends Screen {
                 PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.PodSlotRequestPayload(
                         this.controllerPos, this.controllerSubLevel,
                         com.qkdream.firecontrolcompat.network.PodSlotRequestPayload.MODE_CYCLE));
+            }
+        } catch (Throwable ignored) {
+            // 一次发包失败不影响界面
+        }
+    }
+
+    /**
+     * 打开 ECM 自己的绑定页：只发一个"要回显"的包，页面由服务端回的那一条
+     * {@code EcmBindSyncPayload} 打开（见 {@link EcmBindSelectState#accept}）。
+     *
+     * <p>为什么不本地直接 {@code setScreen}：候选表在服务端（它要读终端信号和火控学的键表），
+     * 本地没有可画的东西；等回包一起把四槽和列表交过来，页面一打开就是真值。</p>
+     */
+    private void compat$openEcmBind() {
+        try {
+            if (this.controllerPos != null) {
+                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EcmBindSetPayload(
+                        this.controllerPos, this.controllerSubLevel,
+                        com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_OPEN, ""));
             }
         } catch (Throwable ignored) {
             // 一次发包失败不影响界面

@@ -498,4 +498,92 @@ public final class RadarPowerBind extends SavedData {
         return overworld.getDataStorage().computeIfAbsent(
                 new SavedData.Factory<>(RadarPowerBind::new, RadarPowerBind::load, null), DATA_ID);
     }
+
+    // ------------------------------------------------------- 同一个键绑了几台（判据用）
+
+    /**
+     * 一条已经生效的通道：哪一类遥控器、哪个键。
+     *
+     * <p>只读 {@code RADAR_POWER}（雷达开关）那一格 —— ECM 有自己的账本，不在这张表里。</p>
+     */
+    public record Bound(RemoteControllerCompat.Type type, String key) {
+
+        public boolean configured() {
+            return this.type != null && this.key != null && !this.key.isBlank();
+        }
+    }
+
+    /** 什么都没绑。 */
+    public static final Bound NO_BOUND = new Bound(null, "");
+
+    /**
+     * 这台计算机的雷达开关此刻"听的第一个键"（普通 → 高级 → 全键盘的顺序）。
+     *
+     * <p>判据 {@code radar-power: trigger key=…} 里的 {@code key} 就是它。一台计算机三条通道各绑
+     * 各的键时，先报普通那条：那是玩家最先绑、也最常按的一条。</p>
+     */
+    public static Bound activeBinding(Level level, StabilizerControllerBlockEntity controller) {
+        try {
+            Input input = of(level, controller);
+            if (input == null) {
+                return NO_BOUND;
+            }
+            if (input.normalKey() != null && !input.normalKey().isBlank()) {
+                return new Bound(RemoteControllerCompat.Type.NORMAL, input.normalKey());
+            }
+            if (input.advancedKey() != null && !input.advancedKey().isBlank()) {
+                return new Bound(RemoteControllerCompat.Type.ADVANCED, input.advancedKey());
+            }
+            if (input.wirelessKey() != null && !input.wirelessKey().isBlank()) {
+                return new Bound(RemoteControllerCompat.Type.WIRELESS, input.wirelessKey());
+            }
+        } catch (Throwable ignored) {
+            // 读不出来就是"没绑"
+        }
+        return NO_BOUND;
+    }
+
+    /**
+     * 有多少台<b>已加载</b>的计算机把雷达开关绑在同一个通道的同一个键上。
+     *
+     * <p>这个数就是判据里的 {@code shared-key}：{@code 1} 表示按一下只会有一台应声；
+     * 大于 1 说明同一个键被多台共用，触发时必须挑出唯一一台（见
+     * {@code RadarPowerTrigger}），否则一按会拨掉一排雷达。</p>
+     */
+    public static int shareCount(Level level, com.qkdream.firecontrolcompat.esm.BindAction action,
+            RemoteControllerCompat.Type type, String key) {
+        return sharers(level, action, type, key).size();
+    }
+
+    /**
+     * 所有把 {@code action} 的这个通道绑在 {@code key} 上的已加载计算机。
+     *
+     * <p>扫的是 {@link ControllerTracker#loadedControllers()} 而不是绑定表里的键：表里的键是身份
+     * 字符串（坐标 + 子层），拿不到方块实体本身；判据要报世界里的<b>坐标</b>，也只能从方块实体拿。</p>
+     */
+    public static java.util.List<StabilizerControllerBlockEntity> sharers(Level level,
+            com.qkdream.firecontrolcompat.esm.BindAction action,
+            RemoteControllerCompat.Type type, String key) {
+        java.util.List<StabilizerControllerBlockEntity> out = new java.util.ArrayList<>();
+        if (level == null || type == null || key == null || key.isBlank()) {
+            return out;
+        }
+        try {
+            for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
+                if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
+                    continue;
+                }
+                if (controller.getLevel().isClientSide) {
+                    continue;
+                }
+                String bound = of(controller.getLevel(), controller, action).key(type);
+                if (key.equals(bound)) {
+                    out.add(controller);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 扫不动就当作只有自己这一台：宁可少拨一台，也不要一按全拨。
+        }
+        return out;
+    }
 }

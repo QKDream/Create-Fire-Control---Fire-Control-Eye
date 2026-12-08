@@ -264,5 +264,12 @@
   "hud.firecontrolcompat.datalink_candidates.line": "节点 %s  %sm  频段%s",
   "message.firecontrolcompat.pod_selected_pod": "已选干扰弹舱（%s）→ 右键火控计算机完成绑定",
   "message.firecontrolcompat.pod_selected_controller": "已选火控计算机（%s）→ 右键干扰弹舱完成绑定",
-  "message.firecontrolcompat.pod_failed": "干扰弹舱绑定失败（距离过远 / 选择已过期）"
+  "message.firecontrolcompat.pod_failed": "干扰弹舱绑定失败（距离过远 / 选择已过期）",
+  "gui.firecontrolcompat.ecm_bind": "ECM 触发源",
+  "gui.firecontrolcompat.ecm_bind_none": "这台计算机没有可选的终端键",
+  "gui.firecontrolcompat.ecm_clear_slot": "清空该槽",
+  "gui.firecontrolcompat.ecm_slot_wireless": "无线红石",
+  "gui.firecontrolcompat.ecm_slot_remote1": "遥控器 1（普通）",
+  "gui.firecontrolcompat.ecm_slot_remote2": "遥控器 2（高级）",
+  "gui.firecontrolcompat.ecm_slot_remote3": "遥控器 3（全键盘）"
 }

@@ -3,8 +3,11 @@ package com.qkdream.firecontrolcompat.mixin;
 import com.hooya.stabilizedturret.content.controller.RwrThreat;
 import com.hooya.stabilizedturret.content.controller.RwrThreatCollector;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.qkdream.firecontrolcompat.FireControlCompat;
 import com.qkdream.firecontrolcompat.IffRadar;
+import com.qkdream.firecontrolcompat.RadarEmitters;
 import com.qkdream.firecontrolcompat.RadarPower;
+import com.qkdream.firecontrolcompat.RwrGate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -66,8 +69,37 @@ public abstract class RwrThreatFilterMixin {
         if (level == null || threats == null || threats.isEmpty()) {
             return;
         }
+        // ---- ① 来源侧 gating：这条威胁是<b>哪台雷达</b>发出来的；那台关了就丢掉 ----
+        // RWR 是被动接收机：我自己的雷达关没关，跟"别人还在照我"没有关系。真正该消失的是
+        // "来自一台已经关掉的雷达"的那条威胁 —— 这样无论谁在接收，都不会再因它而响。
+        List<RwrThreat> alive = new ArrayList<>(threats.size());
+        for (RwrThreat threat : threats) {
+            StabilizerControllerBlockEntity emitter = null;
+            if (threat != null && threat.type() != RwrThreat.Type.MSL) {
+                try {
+                    emitter = RadarEmitters.at(level, threat.position());
+                } catch (Throwable ignored) {
+                    emitter = null;
+                }
+            }
+            if (emitter != null && RadarPower.isOff(emitter)) {
+                RwrGate.recordDrop(emitter);
+                FireControlCompat.LOGGER.debug("rwr: drop emitter={} reason=radar-off",
+                        emitter.getBlockPos().toShortString());
+                continue;
+            }
+            alive.add(threat);
+        }
+        threats = alive;
+        if (threats.isEmpty()) {
+            cir.setReturnValue(List.of());
+            return;
+        }
         Set<String> own = IffRadar.ownChannels(level, receiver);
         if (own.isEmpty()) {
+            if (alive.size() != cir.getReturnValue().size()) {
+                cir.setReturnValue(List.copyOf(threats));
+            }
             return;
         }
         List<RwrThreat> kept = new ArrayList<>(threats.size());

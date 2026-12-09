@@ -3,6 +3,7 @@ package com.qkdream.firecontrolcompat.esm;
 import com.hooya.stabilizedturret.content.controller.RemoteControlTracker;
 import com.hooya.stabilizedturret.content.controller.RemoteControllerCompat;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.qkdream.firecontrolcompat.FireControlCompat;
 import com.qkdream.firecontrolcompat.network.EcmHoldPayload;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -14,38 +15,46 @@ import net.minecraft.server.level.ServerPlayer;
 /**
  * "这个玩家现在按着哪些信号键"的服务端副本。
  *
- * <p>由 {@link EcmHoldPayload} 每次变化推一次，{@link #EXPIRY_TICKS} 内没有新包就整条过期 ——
- * 客户端掉线、卡死、或者玩家松手时漏了一包，都不会让某个键"一直按着"。</p>
+ * <p>由 {@link EcmHoldPayload} 每次变化推一次，并且<b>按住时客户端每 10 tick 补发一次</b>；
+ * 这里 {@link #EXPIRY_TICKS} tick 没收到新包才整条过期。客户端掉线/卡死不会让某个键"一直按着"，
+ * 而"一直按住"本身也不会被误判成松手（上一版 40 tick 过期 + 只在变化时发送，就是玩家说的
+ * "ECM 开了不持续"）。</p>
  *
- * <p>用途只有一个：给<b>坐着操作那台计算机的人</b>补一条按下路径。上游的
- * {@code RemoteInputTracker} 只认遥控会话，飞行员坐着按键永远进不去；这里的集合就是从客户端
- * 直接拿到的同一批信号键。它<b>不</b>替代上游判定，只在原来的"终端信号 / 客户端按压"都答否时
- * 补一个"是"。</p>
+ * <p>用途只有一个：给<b>坐着/站着操作那台计算机的人</b>补一条按下路径。上游的
+ * {@code RemoteInputTracker} 只认遥控会话，飞行/站着按键永远进不去。</p>
  */
 public final class EsmHoldState {
 
-    /** 多久没收到新包就过期（tick）。客户端每 tick 都可能发，给 2 秒容错。 */
-    public static final int EXPIRY_TICKS = 40;
+    /** 多久没收到新包就过期（tick）。客户端每 10 tick 补发一次，给足 10 秒容错。 */
+    public static final int EXPIRY_TICKS = 200;
 
-    private record Held(Set<String> pressed, long expiresAt, String dimension) {
+    /** 判据限频（每台 20 tick 一行）。 */
+    private static final int LOG_TICKS = 20;
+
+    private record Held(Set<String> pressed, long acceptedAt, long expiresAt, String dimension) {
     }
 
     private static final Map<UUID, Held> HELD = new ConcurrentHashMap<>();
 
+    /** 判据限频：owner 与 keep 各一张。 */
+    private static final Map<Object, Long> LOGGED_AT = new ConcurrentHashMap<>();
+
     private EsmHoldState() {
     }
 
-    /** 收下这个玩家现在按着的键（{@code tick} 由调用方给的服务器 tick 决定，见 {@link #accept}）。 */
+    /** 收下这个玩家现在按着的键。 */
     public static void accept(ServerPlayer player, Set<String> pressed) {
         if (player == null) {
             return;
         }
         try {
             long now = player.level() == null ? 0L : player.level().getGameTime();
-            HELD.put(player.getUUID(), new Held(
-                    pressed == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(pressed)),
-                    now + EXPIRY_TICKS,
+            Set<String> copy = pressed == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(pressed));
+            HELD.put(player.getUUID(), new Held(copy, now, now + EXPIRY_TICKS,
                     player.level() == null ? "" : player.level().dimension().location().toString()));
+            // 判据：客户端到底报上来了什么（含空集 —— 那是"松手了"的证据）。
+            FireControlCompat.LOGGER.info("ecm: hold recv player={} pressed={} count={}",
+                    shortId(player.getUUID()), copy, copy.size());
         } catch (Throwable ignored) {
             // 收不下就当没按：宁可少一次触发，也不要一直按着。
         }
@@ -58,24 +67,89 @@ public final class EsmHoldState {
         }
         try {
             Held held = HELD.get(player);
-            if (held == null) {
-                return false;
-            }
-            return held.pressed().contains(key);
+            return held != null && held.pressed().contains(key);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /** 命中的操作手。 */
+    public record Owner(ServerPlayer player, String via) {
+    }
+
+    /**
+     * 这台计算机的操作手是谁，走哪一级认出来的。
+     *
+     * <p>三级：遥控会话（{@code session}）→ 座席（{@code seat}）→ 跟前 16 格内最近玩家
+     * （{@code near}）。三级都没有就是 {@code none}。</p>
+     */
+    public static Owner owner(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type) {
+        if (controller == null) {
+            return new Owner(null, "none");
+        }
+        try {
+            if (type != null) {
+                ServerPlayer active = RemoteControlTracker.findActivePlayer(controller, type);
+                if (active != null) {
+                    return new Owner(active, "session");
+                }
+            }
+            ServerPlayer seated = com.qkdream.firecontrolcompat.sonar.SonarLock
+                    .operatorOf(controller);
+            if (seated != null) {
+                return new Owner(seated, "seat");
+            }
+            return new Owner(nearestNearby(controller), "near");
+        } catch (Throwable ignored) {
+            return new Owner(null, "none");
+        }
+    }
+
+    /**
+     * 判据（每台 20 tick 一行）：这台计算机现在被谁操作、走哪一级认出来的、他按着什么。
+     *
+     * <p>会话那一级把三类遥控器都试一遍，所以这条日志能直接回答"为什么没认到人"。</p>
+     */
+    public static void logOwner(StabilizerControllerBlockEntity controller) {
+        try {
+            if (controller == null) {
+                return;
+            }
+            long now = controller.getLevel() == null ? 0L
+                    : controller.getLevel().getGameTime();
+            Object key = controller;
+            Long last = LOGGED_AT.get(key);
+            if (last != null && now - last < LOG_TICKS) {
+                return;
+            }
+            LOGGED_AT.put(key, now);
+            Owner owner = null;
+            for (RemoteControllerCompat.Type type : new RemoteControllerCompat.Type[] {
+                    RemoteControllerCompat.Type.NORMAL, RemoteControllerCompat.Type.ADVANCED,
+                    RemoteControllerCompat.Type.WIRELESS}) {
+                owner = owner(controller, type);
+                if (owner.player() != null) {
+                    break;
+                }
+            }
+            Set<String> pressed = owner != null && owner.player() != null
+                    ? of(owner.player().getUUID()) : Set.of();
+            FireControlCompat.LOGGER.info("ecm: hold owner controller={} via={} player={} pressed={}",
+                    controller.getBlockPos().toShortString(),
+                    owner == null ? "none" : owner.via(),
+                    owner == null || owner.player() == null ? "-"
+                            : shortId(owner.player().getUUID()),
+                    pressed);
+        } catch (Throwable ignored) {
+            // 一行判据不值得打断求值
         }
     }
 
     /**
      * 这台计算机的操作手有没有按着这个键（判据里的"客户端按压"补位）。
      *
-     * <p>先看真正在开这台的人（{@link RemoteControlTracker#findActivePlayer}，遥控会话里那一位），
-     * 没有再退回"坐在它上面的人"（{@code SonarLock.operatorOf}）。两者都没有就答否 —— 不会出现
-     * "路过的人按键开了别人的机器"。</p>
-     *
-     * <p>过期按<b>这台计算机所在关卡</b>的 gameTime 判：不同维度 tick 不同步，用发送方的时间算
-     * 才不会把刚发的包当成过期。</p>
+     * <p>过期按<b>这台计算机所在关卡</b>的 gameTime 判：不同维度 tick 不同步。</p>
      */
     public static boolean pressedByOperator(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String key) {
@@ -83,51 +157,37 @@ public final class EsmHoldState {
             return false;
         }
         try {
+            Owner owner = owner(controller, type);
+            if (owner.player() == null) {
+                return false;
+            }
             long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
-            if (type != null) {
-                ServerPlayer active = RemoteControlTracker.findActivePlayer(controller, type);
-                if (active != null && heldRecently(active, key, now)) {
-                    return true;
-                }
+            if (!heldRecently(owner.player(), key, now)) {
+                return false;
             }
-            ServerPlayer seated = com.qkdream.firecontrolcompat.sonar.SonarLock
-                    .operatorOf(controller);
-            if (seated != null && heldRecently(seated, key, now)) {
-                return true;
-            }
-            // 兜底：站着操作地面计算机的玩家既不在遥控会话里、也没有"车辆→计算机"的座席关系，
-            // 上游两条路都会落空。这里退到"这台跟前 16 格内最近的玩家"，只认那一个人按的键。
-            return nearestNearby(controller, key, now);
+            logKeep(controller, owner, now);
+            return true;
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    /** 计算机跟前 16 格内最近的玩家是否按着这个键（没有操作手时的兜底）。 */
-    private static boolean nearestNearby(StabilizerControllerBlockEntity controller, String key,
-            long now) {
+    /** 判据：按住被认下来了，并且记录还很新。 */
+    private static void logKeep(StabilizerControllerBlockEntity controller, Owner owner, long now) {
         try {
-            net.minecraft.world.level.Level level = controller.getLevel();
-            if (level == null) {
-                return false;
+            Object key = "keep:" + controller.getBlockPos().asLong();
+            Long last = LOGGED_AT.get(key);
+            if (last != null && now - last < LOG_TICKS) {
+                return;
             }
-            net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
-                    .worldCenter(level, controller.getBlockPos());
-            ServerPlayer best = null;
-            double bestDistance = Double.MAX_VALUE;
-            for (net.minecraft.world.entity.player.Player player : level.players()) {
-                if (!(player instanceof ServerPlayer serverPlayer)) {
-                    continue;
-                }
-                double distance = player.distanceToSqr(at);
-                if (distance <= 256.0D && distance < bestDistance) {
-                    bestDistance = distance;
-                    best = serverPlayer;
-                }
-            }
-            return best != null && heldRecently(best, key, now);
+            LOGGED_AT.put(key, now);
+            UUID id = owner.player().getUUID();
+            Held held = HELD.get(id);
+            long age = held == null ? -1L : Math.max(0L, now - held.acceptedAt());
+            FireControlCompat.LOGGER.info("ecm: hold keep controller={} via={} age={} ticks",
+                    controller.getBlockPos().toShortString(), owner.via(), age);
         } catch (Throwable ignored) {
-            return false;
+            // 一行判据不影响触发
         }
     }
 
@@ -144,6 +204,33 @@ public final class EsmHoldState {
         return held.pressed().contains(key);
     }
 
+    /** 计算机跟前 16 格内最近的玩家（站着操作地面计算机的兜底）。 */
+    private static ServerPlayer nearestNearby(StabilizerControllerBlockEntity controller) {
+        try {
+            net.minecraft.world.level.Level level = controller.getLevel();
+            if (level == null) {
+                return null;
+            }
+            net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
+                    .worldCenter(level, controller.getBlockPos());
+            ServerPlayer best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (net.minecraft.world.entity.player.Player player : level.players()) {
+                if (!(player instanceof ServerPlayer serverPlayer)) {
+                    continue;
+                }
+                double distance = player.distanceToSqr(at);
+                if (distance <= 256.0D && distance < bestDistance) {
+                    bestDistance = distance;
+                    best = serverPlayer;
+                }
+            }
+            return best;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** 这个玩家现在按着的键（诊断日志用，永不返回 {@code null}）。 */
     public static Set<String> of(UUID player) {
         try {
@@ -154,7 +241,7 @@ public final class EsmHoldState {
         }
     }
 
-    /** 过期清理：由 {@code EcmInputs} 每 20 tick 顺手调一次。 */
+    /** 过期清理。 */
     public static void purge(long now) {
         try {
             HELD.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
@@ -166,5 +253,10 @@ public final class EsmHoldState {
     /** 服务器停掉时清空。 */
     public static void clear() {
         HELD.clear();
+        LOGGED_AT.clear();
+    }
+
+    private static String shortId(UUID id) {
+        return id == null ? "-" : id.toString().substring(0, 8);
     }
 }

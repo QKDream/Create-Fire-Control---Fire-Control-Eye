@@ -60,7 +60,7 @@ public abstract class RadarPowerEmitterMixin {
                     kept.add(ref);
                 } else {
                     // 判据：这台辐射源因为"我们关掉了它的雷达"被剔出 ARM 的目标表。
-                    reportAntiRad(level, ref);
+                    reportAntiRad(level, ref, active.size(), kept.size() + 1);
                 }
             }
             // ARM 优先：被 ESM 压制锁定的那台雷达排到列表最前，反辐射弹照着列表挑，于是
@@ -87,8 +87,8 @@ public abstract class RadarPowerEmitterMixin {
         }
     }
 
-    /** {@code anti-rad: emitter=<pos> gated=true reason=radar-off}，20 tick 限频。 */
-    private static void reportAntiRad(Level level, BindingRef ref) {
+    /** {@code anti-rad: emitter=<pos> gated=true reason=radar-off scanned=<n> kept=<n>}，20 tick 限频。 */
+    private static void reportAntiRad(Level level, BindingRef ref, int scanned, int kept) {
         try {
             BlockPos pos = ref == null ? null : ref.pos();
             long now = level == null ? 0L : level.getGameTime();
@@ -96,8 +96,9 @@ public abstract class RadarPowerEmitterMixin {
                 return;
             }
             lastAntiRadLog = now;
-            FireControlCompat.LOGGER.info("anti-rad: emitter={} gated=true reason=radar-off",
-                    pos == null ? "-" : pos.toShortString());
+            FireControlCompat.LOGGER.info(
+                    "anti-rad: emitter={} gated=true reason=radar-off scanned={} kept={}",
+                    pos == null ? "-" : pos.toShortString(), scanned, kept);
         } catch (Throwable ignored) {
             // 一行证据不值得打断挑选
         }

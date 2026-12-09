@@ -534,6 +534,7 @@ public final class RadarPower {
         AIRCRAFT_SKIPPED_AT.clear();
         KIND_LOGGED_AT.clear();
         RadarPowerTrigger.clear();
+        RwrGate.clear();
     }
 
     private static String nameOf(ServerPlayer player) {

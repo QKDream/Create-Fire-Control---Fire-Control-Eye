@@ -11,6 +11,7 @@ import com.qkdream.firecontrolcompat.FireControlCompat;
 import com.qkdream.firecontrolcompat.network.EcmSignalPayload;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -129,6 +130,12 @@ public final class EcmInputs {
     }
 
     private static void tick(long tick) {
+        // RWR 判据（每 20 tick 一次，无条件）：每台被关掉的雷达打一行，说明"它的威胁被过滤了"。
+        try {
+            com.qkdream.firecontrolcompat.RwrGate.report();
+        } catch (Throwable ignored) {
+            // 判据失败不影响求值
+        }
         for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
             try {
                 if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
@@ -176,6 +183,12 @@ public final class EcmInputs {
         }
         EcmBind.EcmInput input = EcmBind.of(level, controller);
         boolean available = available();
+        // 判据：这台计算机被谁操作、走哪一级认出来的、他按着什么（20 tick 限频）。
+        EsmHoldState.logOwner(controller);
+        // 判据：槽里到底有没有键（100 tick 一行，与 eval 心跳同拍）。
+        if (tick % HEARTBEAT == 0L) {
+            EcmBind.logRead(controller, input);
+        }
         // 无线红石两槽只看终端信号；三条遥控再看"客户端说它按着"。
         boolean wa = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
                 input.wirelessA(), false);
@@ -188,6 +201,8 @@ public final class EcmInputs {
         boolean r3 = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
                 input.remote3(), true);
         Eval eval = new Eval(wa, wb, r1, r2, r3);
+        // 判据：客户端按着的键与五个槽的逐字比对结果（只在"确实按着东西"时打，20 tick 一行）。
+        logHoldMatch(controller, tick, input, eval);
         boolean state = eval.any();
         String source = eval.source();
         String key = eval.keyOf(source, input);
@@ -212,6 +227,44 @@ public final class EcmInputs {
         if (changed || heartbeat) {
             // 只发给正在用这台计算机的人；没人坐着就不发，HUD 保持上一次的样子。
             EcmSignalPayload.sendTo(controller, state, source, key, controller.getBlockPos());
+        }
+    }
+
+    /**
+     * 判据：{@code ecm: hold match controller=… pressed=[…] wa=… wb=… r1=… r2=… r3=… hits=<n>}。
+     *
+     * <p>只在这台计算机的操作手<b>确实按着东西</b>时打，20 tick 一行；它把"客户端报上来的键名"
+     * 与"五个槽里存的键名"摆在同一行，键名对不上（{@code keyUp} vs {@code key.up} 之类）
+     * 一眼可见。</p>
+     */
+    private static final Map<StabilizerControllerBlockEntity, Long> MATCH_LOGGED_AT =
+            new IdentityHashMap<>();
+
+    private static void logHoldMatch(StabilizerControllerBlockEntity controller, long tick,
+            EcmBind.EcmInput input, Eval eval) {
+        try {
+            EsmHoldState.Owner owner = EsmHoldState.owner(controller, null);
+            if (owner.player() == null) {
+                return;
+            }
+            Set<String> pressed = EsmHoldState.of(owner.player().getUUID());
+            if (pressed.isEmpty()) {
+                return;
+            }
+            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            Long last = MATCH_LOGGED_AT.get(controller);
+            if (last != null && now - last < 20L) {
+                return;
+            }
+            MATCH_LOGGED_AT.put(controller, now);
+            int hits = (eval.wa() ? 1 : 0) + (eval.wb() ? 1 : 0) + (eval.r1() ? 1 : 0)
+                    + (eval.r2() ? 1 : 0) + (eval.r3() ? 1 : 0);
+            FireControlCompat.LOGGER.info(
+                    "ecm: hold match controller={} pressed={} wa={} wb={} r1={} r2={} r3={} hits={}",
+                    controller.getBlockPos().toShortString(), pressed, onOff(eval.wa()),
+                    onOff(eval.wb()), onOff(eval.r1()), onOff(eval.r2()), onOff(eval.r3()), hits);
+        } catch (Throwable ignored) {
+            // 一行判据不影响求值
         }
     }
 

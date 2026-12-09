@@ -201,6 +201,9 @@ public final class FireControlCompat {
         // 客户端每 tick 报一次"我现在按着哪些信号键"（C2S）：坐着按键也能触发 ECM / 干扰。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmHoldPayload::register);
 
+        // 已关辐射源坐标（S2C）：客户端 RWR 表按来源再过滤一次（HUD 与告警音共用同一份）。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.RwrFilterPayload::register);
+
         // 电子干扰吊舱那一行（C2S 循环/清空 + S2C 回显）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotPayload::register);
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotRequestPayload::register);

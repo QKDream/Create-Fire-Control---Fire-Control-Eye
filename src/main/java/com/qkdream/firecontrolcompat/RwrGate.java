@@ -1,11 +1,18 @@
 package com.qkdream.firecontrolcompat;
 
+import com.hooya.stabilizedturret.content.controller.BindingRef;
+import com.hooya.stabilizedturret.content.controller.BindingSlot;
 import com.hooya.stabilizedturret.content.controller.ControllerTracker;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.qkdream.firecontrolcompat.network.RwrFilterPayload;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * RWR 的"关掉的雷达不再照射"判据与计数。
@@ -84,9 +91,65 @@ public final class RwrGate {
         }
     }
 
+    /**
+     * 把"哪些辐射源已经关掉"同步给所有客户端（客户端 {@code ClientRadarState} 那份旧表要按它过滤）。
+     *
+     * <p>每 20 tick 看一次：集合变了立刻发，没变则每 100 tick 补一次心跳（客户端重连/丢包都能自愈）。</p>
+     */
+    public static void broadcast(MinecraftServer server) {
+        try {
+            if (server == null || server.getPlayerList() == null) {
+                return;
+            }
+            long now = server.overworld() == null ? 0L : server.overworld().getGameTime();
+            if (LAST_BROADCAST >= 0L && now - LAST_BROADCAST < 20L) {
+                return;
+            }
+            List<Vec3> centers = new java.util.ArrayList<>();
+            for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
+                if (controller == null || controller.isRemoved()) {
+                    continue;
+                }
+                Level level = controller.getLevel();
+                if (level == null || level.isClientSide || !RadarPower.isOff(controller)) {
+                    continue;
+                }
+                try {
+                    BindingRef ref = controller.getBinding(BindingSlot.RADAR_BEARING);
+                    Vec3 center = ref == null ? null : ref.worldCenter(level);
+                    if (center != null) {
+                        centers.add(center);
+                    }
+                } catch (Throwable ignored) {
+                    // 这一台投影不出来就跳过它
+                }
+            }
+            boolean changed = !centers.equals(LAST_CENTERS);
+            if (!changed && LAST_BROADCAST >= 0L && now - LAST_BROADCAST < 100L) {
+                return;
+            }
+            LAST_CENTERS = List.copyOf(centers);
+            LAST_BROADCAST = now;
+            RwrFilterPayload payload = new RwrFilterPayload(centers);
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                if (player != null) {
+                    net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, payload);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 同步失败只影响客户端过滤，不影响服务端已经算出来的结果
+        }
+    }
+
+    /** 上一次广播的辐射源坐标与时刻。 */
+    private static List<Vec3> LAST_CENTERS = List.of();
+    private static long LAST_BROADCAST = -1L;
+
     /** 服务器停掉时清表。 */
     public static void clear() {
         LAST_REPORT.clear();
         DROPPED.clear();
+        LAST_CENTERS = List.of();
+        LAST_BROADCAST = -1L;
     }
 }

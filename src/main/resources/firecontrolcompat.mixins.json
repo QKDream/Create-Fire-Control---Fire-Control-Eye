@@ -104,7 +104,6 @@
     "RocketPodFireDepthChargeMixin",
     "RocketHeDepthChargeMixin",
     "SiloHatchAmmoMixin",
-
     "StabilizerControllerStrikeMixin",
     "SonarBindingHandlerMixin",
     "TorpedoTubeBindingHandlerMixin",
@@ -164,7 +163,8 @@
     "YuushyaShowBlockScreenMixin",
     "AircraftWeaponHudNameMixin",
     "ClientHeadAimFallbackMixin",
-    "SiloMissileChainMixin"
+    "SiloMissileChainMixin",
+    "ClientRadarStateThreatMixin"
   ],
   "server": [],
   "injectors": {

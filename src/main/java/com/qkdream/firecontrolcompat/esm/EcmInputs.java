@@ -45,13 +45,120 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 public final class EcmInputs {
 
     /** 求值周期（tick）。验收要求 20。 */
-    private static final int PERIOD = 20;
+    /**
+     * 采样周期（tick）。切换式只需要抓住"按下的那一瞬间"，采太稀会把一次短按整段错过，
+     * 所以从 20 缩到 5（判据日志仍然按 {@link #HEARTBEAT} 限频，不会跟着变密）。
+     */
+    private static final int PERIOD = 5;
 
     /** 状态没变时补一行的间隔（tick），5 秒。 */
     private static final int HEARTBEAT = 100;
 
     /** 每台计算机上一次的"开/关"。用 IdentityHashMap：键是方块实体本身。 */
     private static final Map<StabilizerControllerBlockEntity, Boolean> LAST = new IdentityHashMap<>();
+
+    /** 每台计算机五个槽的锁存状态（按一下翻转、松手不回退）。 */
+    private static final Map<StabilizerControllerBlockEntity, Latch> LATCHES =
+            new IdentityHashMap<>();
+
+    /** 每台计算机上一次采样时"哪几个槽按着"的位掩码（顺序 A,B,r1,r2,r3），用于边沿检测。 */
+    private static final Map<StabilizerControllerBlockEntity, Integer> PREV_MASK =
+            new IdentityHashMap<>();
+
+    /** 槽名（判据里的写法，与 {@link EcmBind#SLOTS} 同序）。 */
+    private static final String[] SLOT_NAMES = {"wirelessA", "wirelessB", "r1", "r2", "r3"};
+
+    /**
+     * 五个槽的锁存状态。
+     *
+     * <p>ECM 现在是<b>切换式</b>：按一下开、再按一下关。锁存在服务端，和"这一瞬间按没按着"无关；
+     * 所以玩家松手以后 ECM 仍然开着，直到再按一次。</p>
+     */
+    public record Latch(boolean wa, boolean wb, boolean r1, boolean r2, boolean r3) {
+
+        public static final Latch OFF = new Latch(false, false, false, false, false);
+
+        boolean bit(int slot) {
+            return switch (slot) {
+                case 0 -> wa;
+                case 1 -> wb;
+                case 2 -> r1;
+                case 3 -> r2;
+                default -> r3;
+            };
+        }
+
+        Latch flip(int slot) {
+            return switch (slot) {
+                case 0 -> new Latch(!wa, wb, r1, r2, r3);
+                case 1 -> new Latch(wa, !wb, r1, r2, r3);
+                case 2 -> new Latch(wa, wb, !r1, r2, r3);
+                case 3 -> new Latch(wa, wb, r1, !r2, r3);
+                default -> new Latch(wa, wb, r1, r2, !r3);
+            };
+        }
+
+        /** 槽被清空 ⇒ 那一位复位。 */
+        Latch cleared(EcmBind.EcmInput input) {
+            return new Latch(wa && bound(input, 0), wb && bound(input, 1),
+                    r1 && bound(input, 2), r2 && bound(input, 3), r3 && bound(input, 4));
+        }
+
+        private static boolean bound(EcmBind.EcmInput input, int slot) {
+            if (input == null) {
+                return false;
+            }
+            String value = input.slot(EcmBind.SLOTS[slot]);
+            return value != null && !value.isBlank();
+        }
+
+        public boolean any() {
+            return wa || wb || r1 || r2 || r3;
+        }
+
+        Eval asEval() {
+            return new Eval(wa, wb, r1, r2, r3);
+        }
+
+        String describe() {
+            return "wa=" + onOff(wa) + " wb=" + onOff(wb) + " r1=" + onOff(r1)
+                    + " r2=" + onOff(r2) + " r3=" + onOff(r3);
+        }
+    }
+
+    /**
+     * 逐槽边沿检测：每个"按下沿"翻转一次锁存，每个"松开沿"只记一行（不翻转）。
+     *
+     * <p>采样周期已经从 20 tick 缩到 {@link #PERIOD}（5 tick）：切换式只需要抓住"按下的那一瞬"，
+     * 采太稀会把一次短按整段错过。</p>
+     */
+    private static Latch applyEdges(StabilizerControllerBlockEntity controller, boolean wa,
+            boolean wb, boolean r1, boolean r2, boolean r3) {
+        int mask = (wa ? 1 : 0) | (wb ? 2 : 0) | (r1 ? 4 : 0) | (r2 ? 8 : 0) | (r3 ? 16 : 0);
+        Integer previous = PREV_MASK.get(controller);
+        int prev = previous == null ? 0 : previous;
+        Latch latch = LATCHES.getOrDefault(controller, Latch.OFF);
+        for (int slot = 0; slot < SLOT_NAMES.length; slot++) {
+            boolean now = (mask & (1 << slot)) != 0;
+            boolean before = (prev & (1 << slot)) != 0;
+            if (now && !before) {
+                latch = latch.flip(slot);
+                FireControlCompat.LOGGER.info("ecm: latch slot={} edge=press latched={}",
+                        SLOT_NAMES[slot], onOff(latch.bit(slot)));
+            } else if (!now && before) {
+                // 松开沿不翻转：切换式只在按下那一下动作。
+                FireControlCompat.LOGGER.info("ecm: latch slot={} edge=release latched={}",
+                        SLOT_NAMES[slot], onOff(latch.bit(slot)));
+            }
+        }
+        PREV_MASK.put(controller, mask);
+        if (latch.any()) {
+            LATCHES.put(controller, latch);
+        } else {
+            LATCHES.remove(controller);
+        }
+        return latch;
+    }
 
     /** 五槽各自的读数。 */
     public record Eval(boolean wa, boolean wb, boolean r1, boolean r2, boolean r3) {
@@ -124,6 +231,12 @@ public final class EcmInputs {
                 return;
             }
             tick(tick);
+            // 客户端 RWR 表也要按"来源已关"过滤：把已关辐射源坐标同步下去（20 tick / 变化时）。
+            try {
+                com.qkdream.firecontrolcompat.RwrGate.broadcast(event.getServer());
+            } catch (Throwable ignored) {
+                // 同步失败不影响服务端结果
+            }
         } catch (Throwable ignored) {
             // 一条链路失败不该让服务器 tick 抛出
         }
@@ -166,6 +279,14 @@ public final class EcmInputs {
         // 雷达关着的计算机不参与 ECM：既不读槽、也不让 ECM 生效（玩家要求"关雷达后 ECM 不该被点亮"）。
         if (radarOff(controller)) {
             Boolean was = LAST.put(controller, false);
+            // 关雷达 ⇒ 五个 latch 一起复位，免得开机载雷达回来时 ECM 自己又亮起来。
+            Latch cleared = LATCHES.remove(controller);
+            if (cleared != null && cleared.any()) {
+                FireControlCompat.LOGGER.info(
+                        "ecm: latch reset controller={} reason=radar-off previous={}",
+                        controller.getBlockPos().toShortString(), cleared.describe());
+            }
+            PREV_MASK.remove(controller);
             if (was != null && was) {
                 // 本来就是开着的：这一次把它按掉，并留一行触发判据说明是谁关的。
                 FireControlCompat.LOGGER.info(
@@ -200,7 +321,11 @@ public final class EcmInputs {
                 input.remote2(), true);
         boolean r3 = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
                 input.remote3(), true);
-        Eval eval = new Eval(wa, wb, r1, r2, r3);
+        // 逐槽看"按下沿"：只在按下那一刻翻转一次；同一次按住不会连续翻转（边沿检测）。
+        Latch latch = applyEdges(controller, wa, wb, r1, r2, r3);
+        // 绑定的槽被清空 ⇒ 那一位锁存一起复位（否则清空后 ECM 还赖在 on）。
+        latch = latch.cleared(input);
+        Eval eval = latch.asEval();
         // 判据：客户端按着的键与五个槽的逐字比对结果（只在"确实按着东西"时打，20 tick 一行）。
         logHoldMatch(controller, tick, input, eval);
         boolean state = eval.any();
@@ -340,5 +465,7 @@ public final class EcmInputs {
     @SubscribeEvent
     public static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
         LAST.clear();
+        LATCHES.clear();
+        PREV_MASK.clear();
     }
 }

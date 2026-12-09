@@ -118,6 +118,7 @@ public final class RadarPowerInputs {
         // 缁戝畾褰掑睘锛堟瘡 60 绉掍竴娆★級锛氭瘡涓姩浣滅殑缁戝畾鍒板簳鎸傚湪鍝簺鎺у埗鍣ㄤ笂銆?
         try {
             logBindMap();
+            dumpRawBindings();
         } catch (Throwable ignored) {
             // 涓€琛屽垽鎹笉褰卞搷姹傚€?
         }
@@ -210,6 +211,37 @@ public final class RadarPowerInputs {
         }
     }
 
+    private static final java.util.Map<Object, Long> READ_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final java.util.Map<Object, Long> DUMP_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** {@code esm: act dump owner=… action=… configured=… normal=… }（每 60 秒一次，最多 60 行）。 */
+    private static void dumpRawBindings() {
+        try {
+            java.util.List<StabilizerControllerBlockEntity> loaded =
+                    ControllerTracker.loadedControllers();
+            if (loaded.isEmpty()) {
+                return;
+            }
+            Level level = loaded.get(0).getLevel();
+            if (level == null) {
+                return;
+            }
+            long now = level.getGameTime();
+            Long last = DUMP_AT.get("dump");
+            if (last != null && now - last < 1200L) {
+                return;
+            }
+            DUMP_AT.put("dump", now);
+            RadarPowerBind.dump(level,
+                    line -> FireControlCompat.LOGGER.info("esm: act dump {}", line));
+        } catch (Throwable ignored) {
+            // 转储失败不影响求值
+        }
+    }
+
     private static void logBindMap() {
         for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
             try {
@@ -264,6 +296,19 @@ public final class RadarPowerInputs {
         // 閫氶亾鐭╅樀锛堟瘡涓姩浣?60 绉掍竴琛岋紝鎴栫粦瀹氬彉鍖栫珛鍒讳竴琛岋級锛氫簲涓€氶亾鍚勮嚜 ok/missing銆?
         // 鏀惧湪"娌＄粦灏?return"涔嬪墠 鈥斺€?涓€鏉￠兘娌＄粦鏃朵篃瑕佽兘鐪嬭"鍏?missing"銆?
         logChannelMatrix(controller, level, action, input, now);
+        // 读侧 action id 对照（每台每动作 60 秒一行）：读的是哪个枚举、配没配上。
+        try {
+            Object readKey = "read:" + controller.getBlockPos().asLong() + ":" + action.id();
+            Long lastRead = READ_AT.get(readKey);
+            if (lastRead == null || now - lastRead >= 1200L) {
+                READ_AT.put(readKey, now);
+                FireControlCompat.LOGGER.info(
+                        "esm: act read controller={} action={} name={} configured={}",
+                        posOf(controller), action.id(), action.name(), input.configured());
+            }
+        } catch (Throwable ignored) {
+            // 一行判据不影响求值
+        }
         // 褰掑睘琛ㄤ笌涓婇潰鍚屼竴浠?input锛堣Е鍙戠敤鐨勫氨鏄畠锛夛紝bind-map 鍙槸鎶婅繖浠戒簨瀹炴眹鎬绘墦鍗般€?
         recordBinding(controller, action, input);
         if (session == null) {

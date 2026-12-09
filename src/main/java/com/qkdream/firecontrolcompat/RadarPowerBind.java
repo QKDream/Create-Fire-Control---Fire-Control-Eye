@@ -499,6 +499,56 @@ public final class RadarPowerBind extends SavedData {
                 new SavedData.Factory<>(RadarPowerBind::new, RadarPowerBind::load, null), DATA_ID);
     }
 
+    /**
+     * 原始表转储：把绑定表里<b>每一条</b>（owner 键 × 动作 × 五个通道）原样交出去。
+     *
+     * <p>只读、不修改。用于回答"UI 写进去了吗 / 读的时候是不是同一张表 / action id 是否逐字一致"。</p>
+     */
+    public static void dump(Level level, java.util.function.Consumer<String> sink) {
+        if (sink == null) {
+            return;
+        }
+        try {
+            RadarPowerBind store = storeOf(level);
+            if (store == null) {
+                sink.accept("store=none level=" + (level == null ? "-" : level.dimension().location()));
+                return;
+            }
+            if (store.entries.isEmpty()) {
+                sink.accept("store=empty size=0");
+                return;
+            }
+            int lines = 0;
+            for (java.util.Map.Entry<String, java.util.Map<com.qkdream.firecontrolcompat.esm.BindAction,
+                    Input>> owner : store.entries.entrySet()) {
+                for (java.util.Map.Entry<com.qkdream.firecontrolcompat.esm.BindAction, Input> entry
+                        : owner.getValue().entrySet()) {
+                    Input input = entry.getValue();
+                    if (input == null) {
+                        continue;
+                    }
+                    sink.accept("owner=" + owner.getKey() + " action=" + entry.getKey().id()
+                            + " configured=" + input.configured()
+                            + " first=" + describe(input.first())
+                            + " second=" + describe(input.second())
+                            + " normal=" + blankToDash(input.normalKey())
+                            + " advanced=" + blankToDash(input.advancedKey())
+                            + " wireless=" + blankToDash(input.wirelessKey()));
+                    if (++lines >= 60) {
+                        sink.accept("... truncated at 60 lines");
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable failure) {
+            sink.accept("dump failed: " + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static String blankToDash(String value) {
+        return value == null || value.isBlank() ? "-" : value;
+    }
+
     // ------------------------------------------------------- 同一个键绑了几台（判据用）
 
     /**

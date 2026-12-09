@@ -185,6 +185,7 @@ public final class EsmJamming {
                 COOLDOWN.getOrDefault(owner, 0L));
         if (operator == null || !EsmJammer.bound(operator)) {
             FireControlCompat.LOGGER.info("esm: block reason=no-jammer player={}", owner);
+            FireControlCompat.LOGGER.info("esm: deceive deny reason=no-jammer player={}", owner);
             return false;
         }
         purge(level, now);
@@ -192,12 +193,16 @@ public final class EsmJamming {
         if (until != null && until > now) {
             FireControlCompat.LOGGER.info("esm: block reason=cooldown until={} left={}t",
                     until, until - now);
+            FireControlCompat.LOGGER.info("esm: deceive deny reason=cooldown left={}t",
+                    until - now);
             return false;
         }
         for (Deception deception : ACTIVE.values()) {
             if (deception.until() > now) {
                 FireControlCompat.LOGGER.info("esm: block reason=busy mode=deceive victim={}",
                         deception.victim().toShortString());
+                    FireControlCompat.LOGGER.info("esm: deceive deny reason=busy victim={}",
+                            deception.victim().toShortString());
                 return false;
             }
         }
@@ -205,8 +210,18 @@ public final class EsmJamming {
         // 欺骗应当作用在**所有**正在照到我的雷达上（只挑一台的话，玩家坐在自己计算机前永远看不到）。
         java.util.List<StabilizerControllerBlockEntity> victims = illuminatedRadars(level, player);
         if (victims.isEmpty()) {
+            // 放宽：没有"照到我们"的雷达时，退回 2000 格内所有开机雷达（与 barrage 半径一致）。
+            victims = radarsWithin(level, player, 2000.0D);
+            if (!victims.isEmpty()) {
+                FireControlCompat.LOGGER.info("esm: deceive fallback reason=not-illuminated radars={}",
+                        victims.size());
+            }
+        }
+        if (victims.isEmpty()) {
             FireControlCompat.LOGGER.info("esm: block reason=no-threat player={} pos={}",
                     owner, player.blockPosition().toShortString());
+            FireControlCompat.LOGGER.info("esm: deceive deny reason=not-illuminated player={}",
+                    owner);
             return false;
         }
         Vec3 fallbackCentre = player.position();
@@ -216,10 +231,11 @@ public final class EsmJamming {
         int count = 0;
         for (StabilizerControllerBlockEntity victim : victims) {
             // 只欺骗敌方雷达：友军/未知一律跳过（未知按"不欺骗"保守处理）。
+            // unknown 视为敌方（绝大多数雷达没有应答机）：只有"有应答机且明确友好"才跳过。
             String iff = deceptionIff(mine, victim);
-            if (!"enemy".equals(iff)) {
-                FireControlCompat.LOGGER.info("esm: deceive skip victim={} reason={}",
-                        victim.getBlockPos().toShortString(), iff);
+            if ("friendly".equals(iff)) {
+                FireControlCompat.LOGGER.info("esm: deceive skip victim={} reason=friendly",
+                        victim.getBlockPos().toShortString());
                 continue;
             }
             StabilizerControllerBlockEntity.RadarContact target = nearestContact(victim, player);
@@ -237,13 +253,14 @@ public final class EsmJamming {
             ACTIVE.put(deception.victim(), deception);
             count++;
             FireControlCompat.LOGGER.info(
-                    "esm: deceive victim={} iff=enemy hide={} fakes={} spread={} ticks={}",
-                    deception.victim().toShortString(),
+                    "esm: deceive victim={} iff={} hide={} fakes={} spread={} ticks={}",
+                    deception.victim().toShortString(), iff,
                     deception.targetId() == null ? "none" : deception.targetId(),
                     FAKE_COUNT, (int) SPREAD, DECEIVE_TICKS);
         }
         if (count == 0) {
             FireControlCompat.LOGGER.info("esm: block reason=no-threat player={}", owner);
+            FireControlCompat.LOGGER.info("esm: deceive deny reason=no-target player={}", owner);
             return false;
         }
         COOLDOWN.put(owner, now + DECEIVE_TICKS + COOLDOWN_TICKS);
@@ -365,6 +382,29 @@ public final class EsmJamming {
      * <p>用户要求"目标选择只能选 ECM 发现的目标"：所以这里不再用"附近开机的雷达"，而是逐台看
      * {@code getRadarContacts()} 里有没有一条落在玩家附近（±24 格）的接触 —— 那就是它在照我。</p>
      */
+    /** 玩家 {@code radius} 格内所有开机雷达（世界坐标投影后比较）。 */
+    private static List<StabilizerControllerBlockEntity> radarsWithin(ServerLevel level,
+            ServerPlayer player, double radius) {
+        List<StabilizerControllerBlockEntity> out = new ArrayList<>();
+        try {
+            double limit = radius * radius;
+            net.minecraft.world.phys.Vec3 at = player.position();
+            for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
+                if (controller == null || controller.isRemoved() || !controller.isRadarActive()) {
+                    continue;
+                }
+                net.minecraft.world.phys.Vec3 centre = com.qkdream.firecontrolcompat.SubLevelPositions
+                        .worldCenter(controller.getLevel(), controller.getBlockPos());
+                if (centre != null && centre.distanceToSqr(at) <= limit) {
+                    out.add(controller);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 读不到就是空表
+        }
+        return out;
+    }
+
     private static List<StabilizerControllerBlockEntity> illuminatedRadars(ServerLevel level,
             ServerPlayer player) {
         List<StabilizerControllerBlockEntity> radars = new ArrayList<>();
@@ -518,11 +558,11 @@ public final class EsmJamming {
             java.util.Set<String> theirs = com.qkdream.firecontrolcompat.IffRadar
                     .ownChannels(victim.getLevel(), victim);
             if (mine == null || mine.isEmpty() || theirs == null || theirs.isEmpty()) {
-                return "unknown";
+                return "unknown-treated-enemy";
             }
             return com.qkdream.firecontrolcompat.IffRadar.shares(theirs, mine) ? "friendly" : "enemy";
         } catch (Throwable ignored) {
-            return "unknown";
+            return "unknown-treated-enemy";
         }
     }
 

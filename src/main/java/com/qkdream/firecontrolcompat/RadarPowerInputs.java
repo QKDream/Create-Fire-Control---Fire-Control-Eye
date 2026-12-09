@@ -488,6 +488,18 @@ public final class RadarPowerInputs {
                     com.qkdream.firecontrolcompat.esm.EsmHoldState.ownerHolding(controller, type, key);
             java.util.Set<String> pressedKeys = new java.util.LinkedHashSet<>(snapshot.pressed());
             pressedKeys.addAll(snapshot.raw());
+            // 与 dispatch 同源：按"控制器 + 键"反向查谁按着（触发用的就是这条数据）。
+            try {
+                for (net.minecraft.server.level.ServerPlayer presser
+                        : com.qkdream.firecontrolcompat.esm.EsmHoldState.pressersOf(controller, key)) {
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot mine =
+                            com.qkdream.firecontrolcompat.esm.EsmHoldState.snapshot(presser);
+                    pressedKeys.addAll(mine.pressed());
+                    pressedKeys.addAll(mine.raw());
+                }
+            } catch (Throwable ignored) {
+                // 反向查失败就只显示快照
+            }
             FireControlCompat.LOGGER.info(
                     "esm: act probe action={} type={} boundKey={} holdPlayer={} holdVia={} "
                             + "holdAge={}ms holdPressed={} holdRaw={} pressedKeys={} holder={} "

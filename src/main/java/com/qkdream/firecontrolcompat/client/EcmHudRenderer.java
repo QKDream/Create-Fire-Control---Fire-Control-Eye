@@ -102,12 +102,15 @@ public final class EcmHudRenderer {
     private static void drawStatus(GuiGraphics graphics, Minecraft minecraft, int x, int plotBottom, int panelBottom) {
         boolean on = EcmState.enabled();
         int y = Math.min(plotBottom + 3, panelBottom - 9);
-        if (!on) {
+        // 状态行优先：只要 ESM 有进行中的模式（barrage / deceive / suppress），即使 ECM 开关是 OFF
+        // 也要把它显示出来 —— 否则玩家按了全屏阻塞，屏上却还是 "ESM: OFF"。
+        String mode = ClientEsmState.mode();
+        boolean esmActive = "barrage".equals(mode) || "deceive".equals(mode)
+                || "suppress".equals(mode);
+        if (!on && !esmActive) {
             graphics.drawString(minecraft.font, "ESM: OFF", x, y, ECM_OFF_GREY, false);
             return;
         }
-        // 状态行：ESM: <idle|deceive|suppress|barrage> [剩余秒] [冷却秒] [锁定源]
-        String mode = ClientEsmState.mode();
         if ("nojammer".equals(mode)) {
             graphics.drawString(minecraft.font, "ESM: NO JAMMER", x, y, ECM_OFF_GREY, false);
             return;

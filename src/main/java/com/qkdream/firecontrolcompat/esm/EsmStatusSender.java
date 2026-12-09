@@ -59,7 +59,10 @@ public final class EsmStatusSender {
                 if (lastLogTick < 0L || now - lastLogTick >= 20L) {
                     lastLogTick = now;
                     FireControlCompat.LOGGER.info(
-                            "esm: hud mode={} remain={} cooldown={} target={}", mode,
+                            "esm: hud mode={} controller={} state={} remain={} cooldown={} target={}",
+                            mode,
+                            operator == null ? "-" : operator.getBlockPos().toShortString(),
+                            "barrage".equals(mode) || "deceive".equals(mode) ? "on" : "off",
                             Math.round(remain / 20.0D), Math.round(cooldown / 20.0D),
                             target == null ? "-" : target.toShortString());
                 }

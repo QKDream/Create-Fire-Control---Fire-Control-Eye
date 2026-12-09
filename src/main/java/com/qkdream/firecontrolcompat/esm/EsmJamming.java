@@ -41,10 +41,10 @@ import net.minecraft.world.phys.Vec3;
 public final class EsmJamming {
 
     /** 一次欺骗生成几个假目标。 */
-    public static final int FAKE_COUNT = 4;
+    public static final int FAKE_COUNT = 6;
 
     /** 假目标在本机周围的最大偏移，格。 */
-    public static final double SPREAD = 23.0D;   // 假目标离本体约 15~23 格（用户要求拉开）
+    public static final double SPREAD = 32.0D;   // 假目标离本体约 15~23 格（用户要求拉开）
 
     /** 欺骗持续 tick（40 s）。 */
     public static final int DECEIVE_TICKS = 800;
@@ -556,8 +556,11 @@ public final class EsmJamming {
     /** 固定 seed ⇒ 40 s 内同一批偏移，位置不抖。 */
     private static Vec3 offsetFor(long seed, int index) {
         java.util.Random random = new java.util.Random(seed * 31L + index);
-        double angle = random.nextDouble() * Math.PI * 2.0D;
-        double radius = 2.0D + random.nextDouble() * (SPREAD - 2.0D);
+        // 6 个假目标按 60° 均匀分布（再叠一点随机抖动），保证彼此不重叠；
+        // 半径取 SPREAD 的 45%~100%，同一圈上相邻两点的弧长 > 两个目标包围盒的半宽。
+        double step = Math.PI * 2.0D / Math.max(1, FAKE_COUNT);
+        double angle = step * index + random.nextDouble() * step * 0.5;
+        double radius = SPREAD * 0.45D + random.nextDouble() * SPREAD * 0.55D;
         double height = random.nextDouble() * 6.0D - 1.0D;
         return new Vec3(Math.cos(angle) * radius, height, Math.sin(angle) * radius);
     }

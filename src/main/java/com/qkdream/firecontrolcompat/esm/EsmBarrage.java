@@ -2,7 +2,6 @@ package com.qkdream.firecontrolcompat.esm;
 
 import com.qkdream.firecontrolcompat.FireControlCompat;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
@@ -10,234 +9,177 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 全屏带阻塞干扰：<b>触发一次进入持续状态</b>（不再"按住即持续"）。
+ * 全屏带阻塞干扰：<b>切换式</b> —— 按一下开、再按一下关，<b>没有时限、没有冷却</b>。
  *
- * <h2>效果（三层，缺一不可）</h2>
+ * <p>状态跟<b>控制器</b>绑（按控制器坐标记，不按玩家）：离开座位/换机不会把它清掉，
+ * 与 ECM 的 latch 语义一致（按下沿翻转，松手不变）。</p>
+ *
+ * <h2>效果（三层）</h2>
  * <ol>
- *   <li><b>屏蔽接触</b>：{@link #isSuppressing} 为真时，{@code ControllerRadarScanMixin} 在写回前把
- *       接触表整个清空 —— 2000 格内<b>所有</b>雷达（含友军、含自己）都不产生接触；</li>
- *   <li><b>清锁定字段</b>：同一 mixin 在扫描 HEAD 清空上游三个锁定字段；</li>
- *   <li><b>禁止 AA 采纳</b>：{@code ControllerFireAaMixin} 在阻塞期间让 {@code adoptNearestContact}
- *       返回 null。</li>
+ *   <li><b>屏蔽接触</b>：{@link #isSuppressing} 为真时，{@code ControllerRadarScanMixin} 在写回前
+ *       直接交空表 —— 2000 格内<b>所有</b>雷达（含友军与自己的）都不产生接触；</li>
+ *   <li>清上游三个锁定字段（扫描 HEAD）；</li>
+ *   <li>{@code ControllerFireAaMixin} 在阻塞期间禁止 AA 采纳目标。</li>
  * </ol>
  *
- * <h2>时长与冷却</h2>
- *
- * <p>持续 {@link #ACTIVE_TICKS}（200 tick = 10 s），冷却 {@link #COOLDOWN_TICKS}（600 tick = 30 s），
- * 按玩家计。距离用 {@code SubLevelPositions.worldCenter} 投影后的<b>世界坐标</b>比较，子层不会算错。</p>
+ * <p>距离用 {@code SubLevelPositions.worldCenter} 投影后的世界坐标比较。</p>
  */
 public final class EsmBarrage {
 
     /** 干扰覆盖半径，格。 */
     public static final double RADIUS = 2000.0D;
 
-    /** 一次阻塞持续多少 tick（10 秒）。 */
-    public static final int ACTIVE_TICKS = 200;
-
-    /** 一次阻塞之后冷却多少 tick（30 秒）。 */
-    public static final int COOLDOWN_TICKS = 600;
-
-    /** 一个正在生效的阻塞源。 */
-    private record State(UUID owner, Vec3 centre, BlockPos at, long until, long cooldownUntil,
-            long untilMillis, String via) {
+    /** 一个阻塞源（按控制器坐标索引）。 */
+    private record State(BlockPos at, Vec3 centre, boolean on, String via) {
     }
 
-    /** 到期判据只打一次。 */
-    private static final java.util.Set<UUID> EXPIRY_LOGGED =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 控制器坐标（优先）或玩家 UUID 字符串 → 状态。 */
+    private static final Map<String, State> STATES = new ConcurrentHashMap<>();
 
-    /** 按玩家 UUID 索引（同一玩家重复触发只会刷新）。 */
-    private static final Map<UUID, State> STATES = new ConcurrentHashMap<>();
-
-    /** 上一次松手后剩下的源数量（旧 API，保留）。 */
     private static int cleaned;
 
     private EsmBarrage() {
     }
 
+    private static String keyOf(BlockPos at, ServerPlayer player) {
+        if (at != null) {
+            return "c:" + at.asLong();
+        }
+        return player == null ? "unknown" : "p:" + player.getUUID();
+    }
+
     /** 当前生效的通道名（多个源时取第一个，日志用）。 */
     public static String signal() {
-        long now = System.currentTimeMillis();
         for (State state : STATES.values()) {
-            if (state != null) {
+            if (state != null && state.on()) {
                 return state.via();
             }
         }
         return "-";
     }
 
-    /** 是否有人在阻塞。 */
+    /** 是否有任何阻塞在生效。 */
     public static boolean active() {
-        long now = System.currentTimeMillis();
         for (State state : STATES.values()) {
-            if (state != null && state.untilMillis() > now) {
+            if (state != null && state.on()) {
                 return true;
             }
         }
         return false;
     }
 
-    /** 活动干扰源数量（日志用）。 */
-    public static int radarCount(Level level) {
-        return activeCount();
-    }
-
-    /** 上一次松手后剩下的源数量（日志用）。 */
-    public static int cleaned() {
-        return cleaned;
-    }
-
-    /** 兼容旧调用点：现在没有假目标可收，保留空实现。 */
-    public static void sweep(Level level) {
-        // 无假目标可收
-    }
-
-    /** 当前活动源数量。 */
     public static int activeCount() {
-        long now = System.currentTimeMillis();
         int count = 0;
         for (State state : STATES.values()) {
-            if (state != null && state.untilMillis() > now) {
+            if (state != null && state.on()) {
                 count++;
             }
         }
         return count;
     }
 
+    /** 兼容旧 API。 */
+    public static int radarCount(Level level) {
+        return activeCount();
+    }
+
+    /** 兼容旧 API。 */
+    public static int cleaned() {
+        return cleaned;
+    }
+
+    /** 兼容旧 API。 */
+    public static void sweep(Level level) {
+        // latch 模式没有假目标要收
+    }
+
     /**
-     * 触发/放下一次阻塞（翻转语义：没在阻塞就开、正在阻塞就关）。
+     * 翻转一次阻塞：没开就开、开着就关。
      *
-     * @param at 触发它的控制器坐标（判据用，可空）
+     * @param at 触发它的控制器坐标（状态就记在这台上；可空）
      */
-    public static boolean toggle(ServerPlayer player, String signal, BlockPos at) {
+    public static boolean toggle(ServerPlayer player, String via, BlockPos at) {
         if (player == null || player.level() == null) {
             return false;
         }
-        long now = player.level().getGameTime();
-        State current = STATES.get(player.getUUID());
-        if (current != null && current.until() > now) {
-            release(player, "released");
-            return false;
+        String key = keyOf(at, player);
+        State current = STATES.get(key);
+        boolean turnOn = current == null || !current.on();
+        Vec3 centre;
+        try {
+            centre = at == null ? player.position()
+                    : com.qkdream.firecontrolcompat.SubLevelPositions
+                            .worldCenter(player.level(), at);
+        } catch (Throwable ignored) {
+            centre = player.position();
         }
-        return activate(player, signal, at);
+        if (centre == null) {
+            centre = player.position();
+        }
+        String channel = via == null || via.isBlank() ? "unknown" : via;
+        if (turnOn) {
+            STATES.put(key, new State(at, centre, true, channel));
+        } else if (at != null || current == null) {
+            STATES.put(key, new State(at, centre, false, channel));
+        }
+        cleaned = activeCount();
+        FireControlCompat.LOGGER.info("esm: barrage latch controller={} state={} via={}",
+                at == null ? "-" : at.toShortString(), turnOn ? "on" : "off", channel);
+        return turnOn;
     }
 
     /** 兼容旧签名。 */
-    public static boolean toggle(ServerPlayer player, String signal) {
-        return toggle(player, signal, null);
+    public static boolean toggle(ServerPlayer player, String via) {
+        return toggle(player, via, null);
     }
 
-    /**
-     * 开一次阻塞：写入持续窗口与冷却，并留判据。
-     *
-     * @return {@code true} 表示真的开了
-     */
-    public static boolean activate(ServerPlayer player, String signal, BlockPos at) {
-        try {
-            if (player == null || player.level() == null) {
-                return false;
-            }
-            Level level = player.level();
-            long now = level.getGameTime();
-            State current = STATES.get(player.getUUID());
-            if (current != null && current.cooldownUntil() > now && current.until() <= now) {
-                FireControlCompat.LOGGER.info(
-                        "esm: barrage block reason=cooldown left={}t controller={}",
-                        current.cooldownUntil() - now, posOf(at));
-                return false;
-            }
-            Vec3 centre = com.qkdream.firecontrolcompat.SubLevelPositions
-                    .worldCenter(level, player.blockPosition());
-            if (centre == null) {
-                centre = player.position();
-            }
-            State state = new State(player.getUUID(), centre, at, now + ACTIVE_TICKS,
-                    now + ACTIVE_TICKS + COOLDOWN_TICKS,
-                    System.currentTimeMillis() + ACTIVE_TICKS * 50L,
-                    signal == null || signal.isBlank() ? "unknown" : signal);
-            STATES.put(player.getUUID(), state);
-            FireControlCompat.LOGGER.info(
-                    "esm: barrage on controller={} radius={} masked={} radars ticks={}",
-                    posOf(at), (int) RADIUS, maskedRadars(level, centre), ACTIVE_TICKS);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** 兼容旧 API：按住即"开一次"（现在只负责开）。 */
-    public static boolean hold(ServerPlayer player, String signal) {
+    /** 兼容旧 API：按住即"开"。 */
+    public static boolean hold(ServerPlayer player, String via) {
         if (player == null) {
             return false;
         }
-        long now = player.level() == null ? 0L : player.level().getGameTime();
-        State current = STATES.get(player.getUUID());
-        if (current != null && current.until() > now) {
+        String key = keyOf(null, player);
+        State current = STATES.get(key);
+        if (current != null && current.on()) {
             return false;
         }
-        return activate(player, signal, current == null ? null : current.at());
+        STATES.put(key, new State(null, player.position(), true,
+                via == null || via.isBlank() ? "unknown" : via));
+        cleaned = activeCount();
+        FireControlCompat.LOGGER.info("esm: barrage latch controller={} state=on via={}",
+                "-", via == null || via.isBlank() ? "unknown" : via);
+        return true;
     }
 
-    /** 解除（判据里 reason=released）。 */
+    /** 兼容旧 API：关掉这个玩家的阻塞。 */
     public static void release(ServerPlayer player) {
-        release(player, "released");
-    }
-
-    private static void release(ServerPlayer player, String reason) {
-        try {
-            if (player == null) {
-                return;
-            }
-            State removed = STATES.remove(player.getUUID());
-            if (removed == null) {
-                return;
-            }
-            cleaned = STATES.size();
-            FireControlCompat.LOGGER.info("esm: barrage off controller={} reason={}",
-                    posOf(removed.at()), reason);
-        } catch (Throwable ignored) {
-            // 松手失败不影响其它逻辑
+        if (player == null) {
+            return;
         }
+        String key = keyOf(null, player);
+        State current = STATES.get(key);
+        if (current == null || !current.on()) {
+            return;
+        }
+        STATES.put(key, new State(null, current.centre(), false, "released"));
+        cleaned = activeCount();
+        FireControlCompat.LOGGER.info("esm: barrage latch controller={} state=off via=released",
+                "-");
     }
 
-    /** 每 tick 调一次：到期就把状态撤掉并留 `reason=expired`。 */
+    /** 兼容旧 API：latch 模式没有自动到期。 */
     public static void tick(Level level) {
-        try {
-            if (level == null || level.isClientSide) {
-                return;
-            }
-            long now = level.getGameTime();
-            for (Map.Entry<UUID, State> entry : STATES.entrySet()) {
-                State state = entry.getValue();
-                if (state == null || state.until() > now) {
-                    continue;
-                }
-                // 到期的源保留到冷却结束（冷却信息在 state 里），"到期"判据只打一次。
-                if (EXPIRY_LOGGED.add(entry.getKey())) {
-                    FireControlCompat.LOGGER.info("esm: barrage off controller={} reason=expired",
-                            posOf(state.at()));
-                }
-                if (state.cooldownUntil() <= now) {
-                    STATES.remove(entry.getKey());
-                    EXPIRY_LOGGED.remove(entry.getKey());
-                }
-            }
-        } catch (Throwable ignored) {
-            // 到期清理失败不影响判定
-        }
+        // 无到期、无冷却
     }
 
     /**
-     * 这台雷达现在是否被阻塞压制。
-     *
-     * <p>距离按<b>世界坐标</b>：{@code SubLevelPositions.worldCenter} 投影之后再比 2000 格。</p>
+     * 这台雷达现在是否被阻塞压制（2000 格内、世界坐标投影后比较）。
      */
     public static boolean isSuppressing(Level level, BlockPos controllerPos) {
         try {
             if (level == null || controllerPos == null) {
                 return false;
             }
-            long now = level.getGameTime();
             Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
                     .worldCenter(level, controllerPos);
             if (at == null) {
@@ -245,7 +187,7 @@ public final class EsmBarrage {
             }
             double limit = RADIUS * RADIUS;
             for (State state : STATES.values()) {
-                if (state == null || state.until() <= now || state.centre() == null) {
+                if (state == null || !state.on() || state.centre() == null) {
                     continue;
                 }
                 if (state.centre().distanceToSqr(at) <= limit) {
@@ -258,37 +200,9 @@ public final class EsmBarrage {
         }
     }
 
-    /** 半径内有几台已加载雷达（判据用）。 */
-    private static int maskedRadars(Level level, Vec3 centre) {
-        int count = 0;
-        try {
-            double limit = RADIUS * RADIUS;
-            for (var controller : com.hooya.stabilizedturret.content.controller.ControllerTracker
-                    .loadedControllers()) {
-                if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
-                    continue;
-                }
-                Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
-                        .worldCenter(controller.getLevel(), controller.getBlockPos());
-                if (at != null && at.distanceToSqr(centre) <= limit) {
-                    count++;
-                }
-            }
-        } catch (Throwable ignored) {
-            return count;
-        }
-        return count;
-    }
-
     /** 服务器停止时清空。 */
     public static void clear() {
         STATES.clear();
-        EXPIRY_LOGGED.clear();
         cleaned = 0;
     }
-
-    private static String posOf(BlockPos pos) {
-        return pos == null ? "-" : pos.toShortString();
-    }
-
 }

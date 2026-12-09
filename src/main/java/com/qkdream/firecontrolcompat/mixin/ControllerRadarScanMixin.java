@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -484,14 +485,23 @@ public abstract class ControllerRadarScanMixin {
         }
     }
 
-    /** 阻塞把这张接触表整个清空的判据（每台雷达 40 tick 一行）。 */
+    /** 阻塞判据的限频表（每台控制器 100 tick 一行）。 */
+    private static final java.util.Map<BlockPos, Long> BARRAGE_LOG_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 阻塞把这张接触表整个清空的判据（每台雷达 100 tick 一行）。 */
     @Unique
     private static void firecontrolcompat$barrageMask(
             StabilizerControllerBlockEntity self, int incoming) {
         try {
-            if (!firecontrolcompat$statDue("barrage", self)) {
+            // 阻塞中每 100 tick 一行（用户口径），不跟着其它探针的 40 tick 节拍。
+            long now = self.getLevel() == null ? 0L : self.getLevel().getGameTime();
+            BlockPos key = self.getBlockPos().immutable();
+            Long last = BARRAGE_LOG_AT.get(key);
+            if (last != null && now - last < 100L) {
                 return;
             }
+            BARRAGE_LOG_AT.put(key, now);
             FireControlCompat.LOGGER.info(
                     "esm: barrage mask controller={} incoming={} out=0",
                     self.getBlockPos().toShortString(), incoming);

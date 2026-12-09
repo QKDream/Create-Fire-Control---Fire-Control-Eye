@@ -155,9 +155,11 @@ public final class RadarPowerInputs {
         com.qkdream.firecontrolcompat.RadarPower.logKind(controller);
         // 鏈鸿浇闆疯揪锛氬紑鍏冲畬鍏ㄤ氦缁欑伀鎺у鏈綋锛屾湰妯＄粍涓€鏉¤緭鍏ラ兘涓嶈銆佷竴涓瓧鑺傞兘涓嶅啓銆?
         // 杩欏氨鏄?缁戝畾鍚庡彉鎴愬紑鍏?RWR"閭ｄ竴娈电殑鍒犻櫎鐐广€?
-        if (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)) {
+        // 机载雷达：只把【雷达开关】让给上游（不读键、不写开关），但两种电子干扰仍要在这里求值 ——
+        // 否则子层/机载那台控制器上的 deceive/barrage 永远读不到（现场 read 里根本没有 20481030）。
+        boolean aircraft = com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller);
+        if (aircraft) {
             com.qkdream.firecontrolcompat.RadarPower.skipAircraft(controller);
-            return;
         }
         long started = PerfProbe.RADAR_POWER_INPUTS.begin();
         try {
@@ -171,6 +173,10 @@ public final class RadarPowerInputs {
             }
             // 鍥哄畾鐨?5 涓姩浣滐紝閫愭潯璧颁竴閬嶏紱涓€鏉￠兘娌＄粦鐨勫姩浣滃湪杩欓噷鍙姳涓€娆?configured() 鍒ゆ柇銆?
             for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
+                if (aircraft && action == com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER) {
+                    // 机载雷达开关归上游：只跳过这一条动作，干扰动作继续。
+                    continue;
+                }
                 try {
                     tickAction(controller, level, sessions, action, now, version);
                 } catch (Throwable ignored) {

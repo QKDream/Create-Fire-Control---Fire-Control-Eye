@@ -115,6 +115,12 @@ public final class RadarPowerInputs {
 
     private static void tick() {
 
+        // 绑定归属（每 60 秒一次）：每个动作的绑定到底挂在哪些控制器上。
+        try {
+            logBindMap();
+        } catch (Throwable ignored) {
+            // 一行判据不影响求值
+        }
         for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
             try {
                 tick(controller);
@@ -172,6 +178,71 @@ public final class RadarPowerInputs {
             }
         } finally {
             PerfProbe.RADAR_POWER_INPUTS.record(started);
+        }
+    }
+
+    /**
+     * 绑定归属判据（每 60 秒一次）：{@code esm: act bind-map action=<…> controllers=[<pos>,…]}。
+     *
+     * <p>它回答"这个动作的绑定到底挂在哪几台控制器上"—— 现场 `act channel` 打在一台没绑定的机器上
+     * （-1298）就是因为缺这一行。绑定来源与 probe/channel 完全相同：都是
+     * {@link RadarPowerBind#of(Level, StabilizerControllerBlockEntity, BindAction)}。</p>
+     */
+    private static final Map<com.qkdream.firecontrolcompat.esm.BindAction, String> BIND_MAP_SIG =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<com.qkdream.firecontrolcompat.esm.BindAction, Long> BIND_MAP_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void logBindMap() {
+        long now = -1L;
+        for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
+            try {
+                StringBuilder list = new StringBuilder("[");
+                int count = 0;
+                for (StabilizerControllerBlockEntity controller
+                        : ControllerTracker.loadedControllers()) {
+                    if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
+                        continue;
+                    }
+                    RadarPowerBind.Input input = RadarPowerBind.of(controller.getLevel(), controller,
+                            action);
+                    if (!input.configured()) {
+                        continue;
+                    }
+                    if (count > 0) {
+                        list.append(", ");
+                    }
+                    list.append(controller.getBlockPos().toShortString());
+                    count++;
+                }
+                if (count == 0) {
+                    // 一个都没有也值得知道：这一条直接说明"这个动作没绑在任何控制器上"。
+                    list.append("none");
+                }
+                String text = list.append(']').toString();
+                long gameTick;
+                try {
+                    gameTick = ControllerTracker.loadedControllers().isEmpty() ? 0L
+                            : ControllerTracker.loadedControllers().get(0).getLevel().getGameTime();
+                } catch (Throwable ignored) {
+                    gameTick = 0L;
+                }
+                Long last = BIND_MAP_AT.get(action);
+                boolean same = text.equals(BIND_MAP_SIG.get(action));
+                if (same && last != null && gameTick - last < 1200L) {
+                    continue;
+                }
+                BIND_MAP_AT.put(action, gameTick);
+                BIND_MAP_SIG.put(action, text);
+                FireControlCompat.LOGGER.info("esm: act bind-map action={} controllers={}",
+                        action.id(), text);
+            } catch (Throwable ignored) {
+                // 一个动作失败不影响其它动作
+            }
+        }
+        if (now < 0L) {
+            // now 仅用于占位，避免未使用变量警告
+            now = 0L;
         }
     }
 
@@ -436,6 +507,11 @@ public final class RadarPowerInputs {
             if (controller == null || action == null || input == null) {
                 return;
             }
+            // 这台控制器上这个动作一条通道都没绑 ⇒ 不打（否则会给"没绑定"的机器打一行全 missing，
+            // 现场就是被 -1298 那台误导的）。真有绑定的会在 bind-map 里列出来。
+            if (!input.configured()) {
+                return;
+            }
             Object id = controller.getBlockPos().asLong() + ":" + action.id();
             String signature = state(input.normalKey()) + state(input.advancedKey())
                     + state(input.wirelessKey()) + state(RadarPowerBind.describe(input.first()))
@@ -509,6 +585,8 @@ public final class RadarPowerInputs {
                     owner.via(), posOf(owner.controller()), posOf(controller),
                     owner.controller() == controller);
             FireControlCompat.LOGGER.info("bind: action={} via={}", wanted.id(), via);
+            // 执行链逐步判据：match=true 之后每一步都留一行，异常不再被静默吞掉。
+            exec(controller, wanted, "dispatch", true, matchVia == null ? "none" : matchVia);
             switch (wanted) {
                 case RADAR_POWER -> {
                     // 精确单播：同一个键被多台共用时（shared-key>1）只拨其中唯一一台，
@@ -529,6 +607,8 @@ public final class RadarPowerInputs {
                     if (appliedHere) {
                         RadarPower.toggle(operator, controller, via);
                     }
+                    exec(controller, wanted, "apply", appliedHere,
+                            "shared-key=" + decision.sharedKey());
                 }
                 case ESM_DECEIVE -> {
                     // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达/键名来源）。
@@ -537,9 +617,11 @@ public final class RadarPowerInputs {
                             && owner.controller() != controller) {
                         reason = "wrong-controller";
                     }
+                    exec(controller, wanted, "reason", "ok".equals(reason), reason);
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmJamming
                                     .deceive(operator, controller);
+                    exec(controller, wanted, "apply", ok, ok ? "ok" : "denied-by-action");
                     FireControlCompat.LOGGER.info(
                             "esm: act action=deceive type={} key={} controller={} allowed={} "
                                     + "reason={} via={} channel={}",
@@ -553,8 +635,10 @@ public final class RadarPowerInputs {
                             && owner.controller() != controller) {
                         reason = "wrong-controller";
                     }
+                    exec(controller, wanted, "reason", "ok".equals(reason), reason);
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmBarrage.toggle(operator, via);
+                    exec(controller, wanted, "apply", ok, ok ? "ok" : "denied-by-action");
                     FireControlCompat.LOGGER.info(
                             "esm: act action=barrage type={} key={} controller={} allowed={} "
                                     + "reason={} via={} channel={}",
@@ -565,7 +649,29 @@ public final class RadarPowerInputs {
                 default -> {
                 }
             }
+        } catch (Throwable failure) {
+            // 执行链异常不再静默：留一行，带上动作、位置与异常类型。
+            exec(controller, action == null
+                    ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action,
+                    "exception", false, failure.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 执行链逐步判据：{@code esm: act exec action=… controller=… step=<dispatch|reason|apply|exception> result=<bool> reason=<…>}。
+     *
+     * <p>"match=true 之后什么都没有"就是因为之前 switch 里的异常被 {@code catch (Throwable ignored)}
+     * 吞掉了，而 {@code RADAR_POWER} 的成功行又打在 {@code radar-power: trigger} 上。现在每一步都有行。</p>
+     */
+    private static void exec(StabilizerControllerBlockEntity controller,
+            com.qkdream.firecontrolcompat.esm.BindAction action, String step, boolean result,
+            String reason) {
+        try {
+            FireControlCompat.LOGGER.info("esm: act exec action={} controller={} step={} result={} reason={}",
+                    action == null ? "-" : action.id(), posOf(controller), step, result,
+                    reason == null || reason.isBlank() ? "-" : reason);
         } catch (Throwable ignored) {
+            // 一行判据不影响执行
         }
     }
 

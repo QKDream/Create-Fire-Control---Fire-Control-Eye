@@ -56,6 +56,11 @@ public final class SonarSelectWireless implements IRedstoneLinkable {
         return 0;
     }
 
+    /** 这个接收器此刻收到的红石强度（判据用；Create 的接口只有写没有读）。 */
+    public int receivedStrength() {
+        return this.receivedStrength;
+    }
+
     @Override
     public void setReceivedStrength(int strength) {
         if (!this.hasFrequency()) {

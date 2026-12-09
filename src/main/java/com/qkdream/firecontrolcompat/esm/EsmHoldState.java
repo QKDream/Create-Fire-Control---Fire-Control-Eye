@@ -197,6 +197,42 @@ public final class EsmHoldState {
     }
 
     /**
+     * 三级候选的一次快照（诊断用，<b>不需要按键</b>）：会话是谁、座席是谁、跟前几个人、最后选了谁。
+     *
+     * <p>问题现场那两行"lookup found=1 / probe holdPlayer=-"就是缺这一行：查询按 UUID 找的是
+     * <b>玩家</b>，而探针当时走的是"按控制器找操作手"，三级全落空就只能显示 {@code -}。</p>
+     */
+    public record OwnerTrace(String session, String seat, int near, String chosen) {
+    }
+
+    /** 三级候选各自返回什么（不要求按键），给 {@code esm: owner …} 判据用。 */
+    public static OwnerTrace traceOwner(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type) {
+        String sessionId = "-";
+        String seatId = "-";
+        int near = 0;
+        try {
+            if (type != null) {
+                ServerPlayer active = RemoteControlTracker.findActivePlayer(controller, type);
+                if (active != null) {
+                    sessionId = shortId(active.getUUID());
+                }
+            }
+            ServerPlayer seated = com.qkdream.firecontrolcompat.sonar.SonarLock
+                    .operatorOf(controller);
+            if (seated != null) {
+                seatId = shortId(seated.getUUID());
+            }
+            near = nearbyPlayers(controller).size();
+        } catch (Throwable ignored) {
+            // 读不到就是全空
+        }
+        Owner owner = owner(controller, type);
+        return new OwnerTrace(sessionId, seatId, near,
+                owner.player() == null ? "-" : shortId(owner.player().getUUID()));
+    }
+
+    /**
      * 这台计算机的操作手是谁，走哪一级认出来的。
      *
      * <p>照上游同样的顺序：遥控会话（{@link RemoteControlTracker#findActivePlayer}）→ 座席

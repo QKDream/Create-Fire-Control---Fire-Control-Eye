@@ -188,6 +188,9 @@ public final class RadarPowerInputs {
         } else {
             input = RadarPowerBind.of(level, controller, action);
         }
+        // 通道矩阵（每个动作 60 秒一行，或绑定变化立刻一行）：五个通道各自 ok/missing。
+        // 放在"没绑就 return"之前 —— 一条都没绑时也要能看见"全 missing"。
+        logChannelMatrix(controller, level, action, input, now);
         if (session == null) {
             if (!input.configured()) {
                 return;
@@ -339,22 +342,36 @@ public final class RadarPowerInputs {
                 return;
             }
             PROBE_AT.put(id, now);
-            // 一次说清是哪一步丢的：找到的人 / 找到的方式 / 他的两套键 / 命中来源 / 记录年龄。
-            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner holder =
-                    com.qkdream.firecontrolcompat.esm.EsmHoldState.ownerHolding(controller, type, key);
+            // 先回答"操作手是谁、三级各返回什么"（不需要按键）—— 这一行与 lookup 行必须能对上。
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.OwnerTrace trace =
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.traceOwner(controller, type);
+            FireControlCompat.LOGGER.info(
+                    "esm: owner controller={} type={} session={} seat={} near={} chosen={}",
+                    posOf(controller), type, trace.session(), trace.seat(), trace.near(),
+                    trace.chosen());
+            // 再看"操作手现在按着什么"与"谁真的按着这个键"（两者可能不是同一个人）。
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner operator =
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.owner(controller, type);
             com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot snapshot =
-                    holder.player() == null
+                    operator.player() == null
                             ? com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot.EMPTY
                             : com.qkdream.firecontrolcompat.esm.EsmHoldState
-                                    .snapshot(holder.player());
+                                    .snapshot(operator.player());
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner holder =
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.ownerHolding(controller, type, key);
             java.util.Set<String> pressedKeys = new java.util.LinkedHashSet<>(snapshot.pressed());
             pressedKeys.addAll(snapshot.raw());
             FireControlCompat.LOGGER.info(
                     "esm: act probe action={} type={} boundKey={} holdPlayer={} holdVia={} "
-                            + "holdAge={}ms holdPressed={} holdRaw={} pressedKeys={} matched={} via={}",
+                            + "holdAge={}ms holdPressed={} holdRaw={} pressedKeys={} holder={} "
+                            + "matched={} via={}",
                     action.id(), type, key,
-                    holder.player() == null ? "-" : holder.player().getUUID().toString().substring(0, 8),
-                    holder.via(), snapshot.ageMs(), snapshot.pressed(), snapshot.raw(), pressedKeys,
+                    operator.player() == null ? "-"
+                            : operator.player().getUUID().toString().substring(0, 8),
+                    operator.via(), snapshot.ageMs(), snapshot.pressed(), snapshot.raw(),
+                    pressedKeys,
+                    holder.player() == null ? "-"
+                            : holder.player().getUUID().toString().substring(0, 8),
                     matched, matchVia == null ? "none" : matchVia);
         } catch (Throwable ignored) {
             // 一行判据不影响触发
@@ -364,11 +381,91 @@ public final class RadarPowerInputs {
     /** 无线红石收到一个脉冲（频点绑定的是哪一个动作，就触发哪一个）。 */
     private static void onWireless(StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
+        // 上升沿判据：SonarSelectWireless 只在 0→>0 那一下回调，所以这里就是"通电沿"。
+        probeRedstone(controller, action);
         if (action != null && action.level()) {
             com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, null), VIA_WIRELESS);
             return;
         }
-        trigger(controller, null, VIA_WIRELESS, action, "", null);
+        trigger(controller, null, VIA_WIRELESS, action, "", "redstone");
+    }
+
+    /**
+     * 红石通道的探针：{@code esm: act probe action=… type=WIRELESS channel=redstone key=… signal=<0|1> edge=1}。
+     *
+     * <p>只在上升沿打一行（一次通电一行，不会刷屏）。{@code key} 是这对频点物品的名字，
+     * {@code signal} 是接线端此刻收到的强度。</p>
+     */
+    private static void probeRedstone(StabilizerControllerBlockEntity controller,
+            com.qkdream.firecontrolcompat.esm.BindAction action) {
+        try {
+            if (controller == null || action == null) {
+                return;
+            }
+            Session session = SESSIONS.get(controller) == null ? null
+                    : SESSIONS.get(controller).get(action);
+            int signal = session == null ? 1 : session.wireless.receivedStrength();
+            String key = "none";
+            try {
+                RadarPowerBind.Input input = RadarPowerBind.of(controller.getLevel(), controller, action);
+                key = RadarPowerBind.describe(input.first(), input.second());
+            } catch (Throwable ignored) {
+                key = "?";
+            }
+            FireControlCompat.LOGGER.info(
+                    "esm: act probe action={} type=WIRELESS channel=redstone key={} signal={} edge=1",
+                    action.id(), key, signal > 0 ? 1 : 0);
+        } catch (Throwable ignored) {
+            // 一行判据不影响触发
+        }
+    }
+
+    /**
+     * 输入通道矩阵（每个动作每 60 秒一行，或绑定变化时立刻一行）：
+     * {@code esm: act channel action=… channels=[keyNormal=…, keyAdvanced=…, keyWireless=…, redstoneA=…, redstoneB=…]}。
+     *
+     * <p>缺哪条通道一眼可见，不必逐个试。</p>
+     */
+    private static final java.util.Map<Object, Long> MATRIX_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void logChannelMatrix(StabilizerControllerBlockEntity controller, Level level,
+            com.qkdream.firecontrolcompat.esm.BindAction action, RadarPowerBind.Input input,
+            long now) {
+        try {
+            if (controller == null || action == null || input == null) {
+                return;
+            }
+            Object id = controller.getBlockPos().asLong() + ":" + action.id();
+            String signature = state(input.normalKey()) + state(input.advancedKey())
+                    + state(input.wirelessKey()) + state(RadarPowerBind.describe(input.first()))
+                    + state(RadarPowerBind.describe(input.second()));
+            Long last = MATRIX_AT.get(id);
+            String previous = MATRIX_SIG.get(id);
+            boolean same = signature.equals(previous);
+            if (same && last != null && now - last < 1200L) {
+                return;
+            }
+            MATRIX_AT.put(id, now);
+            MATRIX_SIG.put(id, signature);
+            FireControlCompat.LOGGER.info(
+                    "esm: act channel action={} controller={} channels=[keyNormal={} "
+                            + "keyAdvanced={} keyWireless={} redstoneA={} redstoneB={}]",
+                    action.id(), posOf(controller), state(input.normalKey()),
+                    state(input.advancedKey()), state(input.wirelessKey()),
+                    state(RadarPowerBind.describe(input.first())),
+                    state(RadarPowerBind.describe(input.second())));
+        } catch (Throwable ignored) {
+            // 一行判据不影响触发
+        }
+    }
+
+    private static final java.util.Map<Object, String> MATRIX_SIG =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 通道是"有"还是"没有"（{@code -} 是空值约定）。 */
+    private static String state(String value) {
+        return value == null || value.isBlank() || "-".equals(value) ? "missing" : "ok";
     }
 
     /**
@@ -477,6 +574,35 @@ public final class RadarPowerInputs {
         return controller == null ? "-" : controller.getBlockPos().toShortString();
     }
 
+    /** 计算机跟前 {@code radius} 格内最近的玩家（红石通道的操作手兜底）。 */
+    private static ServerPlayer nearestPlayer(StabilizerControllerBlockEntity controller,
+            double radius) {
+        try {
+            Level level = controller == null ? null : controller.getLevel();
+            if (level == null) {
+                return null;
+            }
+            net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
+                    .worldCenter(level, controller.getBlockPos());
+            double limit = radius * radius;
+            ServerPlayer best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (net.minecraft.world.entity.player.Player player : level.players()) {
+                if (!(player instanceof ServerPlayer serverPlayer)) {
+                    continue;
+                }
+                double distance = player.distanceToSqr(at);
+                if (distance <= limit && distance < bestDistance) {
+                    bestDistance = distance;
+                    best = serverPlayer;
+                }
+            }
+            return best;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** 按键的人先算：驱动那台计算机的人才是按下去的人；没有就退回坐在它操作席上的人。 */
     private static ServerPlayer operatorOf(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type) {
@@ -487,6 +613,11 @@ public final class RadarPowerInputs {
             }
             if (operator == null) {
                 operator = SonarLock.operatorOf(controller);
+            }
+            if (operator == null && type == null) {
+                // 红石通道没有"谁按的"：退到计算机跟前 16 格内最近的玩家，否则 ESM 动作会因为
+                // 没有操作手而整条被拒（reason=no-operator）。地面雷达开关允许多这一个兜底。
+                operator = nearestPlayer(controller, 16.0D);
             }
             return operator;
         } catch (Throwable ignored) {

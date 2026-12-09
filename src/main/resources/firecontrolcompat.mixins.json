@@ -164,7 +164,7 @@
     "AircraftWeaponHudNameMixin",
     "ClientHeadAimFallbackMixin",
     "SiloMissileChainMixin",
-    "ClientRadarStateThreatMixin"
+    "client.ClientRadarStateThreatMixin"
   ],
   "server": [],
   "injectors": {

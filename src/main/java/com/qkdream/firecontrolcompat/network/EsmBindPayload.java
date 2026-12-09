@@ -99,12 +99,20 @@ public record EsmBindPayload(BlockPos controllerPos, UUID controllerSubLevel, St
             }
             FireControlCompat.LOGGER.info("bind-debug: action={} slot={} value={} ok={}",
                     action.id(), payload.slot, payload.key == null ? "-" : payload.key, ok);
-            // 写侧 action id 对照：这一行与读侧的 `esm: act read … action=` 必须逐字相同。
-            FireControlCompat.LOGGER.info(
-                    "esm: bind-write action={} slot={} value={} controller={} ok={}",
-                    action.id(), payload.slot,
-                    payload.key == null || payload.key.isBlank() ? "-" : payload.key,
-                    payload.controllerPos == null ? "-" : payload.controllerPos.toShortString(), ok);
+            if (payload.slot == SLOT_REFRESH) {
+                // slot 5 是"打开/回显"，不是写入 —— 之前把它记成 bind-write 会误导。
+                FireControlCompat.LOGGER.info("esm: bind-refresh action={} controller={}",
+                        action.id(),
+                        payload.controllerPos == null ? "-" : payload.controllerPos.toShortString());
+            } else {
+                // 写侧 action id 对照：与读侧的 `esm: act read … action=` 必须逐字相同。
+                FireControlCompat.LOGGER.info(
+                        "esm: bind-write action={} slot={} value={} controller={} ok={}",
+                        action.id(), payload.slot,
+                        payload.key == null || payload.key.isBlank() ? "-" : payload.key,
+                        payload.controllerPos == null ? "-" : payload.controllerPos.toShortString(),
+                        ok);
+            }
             // 回显：把这个动作现在的五样值发回去，页面照它画（而不是本地猜）。
             sendSync(player, payload.controllerPos, payload.controllerSubLevel, action);
             RadarPowerBindSyncPayload.send(player, payload.controllerPos, payload.controllerSubLevel);

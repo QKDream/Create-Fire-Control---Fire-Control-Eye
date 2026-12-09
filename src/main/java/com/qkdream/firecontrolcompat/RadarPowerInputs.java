@@ -203,9 +203,10 @@ public final class RadarPowerInputs {
             if (controller == null || action == null || input == null || !input.configured()) {
                 return;
             }
+            String owner = RadarPowerBind.identityOf(controller.getLevel(), controller);
             BIND_OWNERS.computeIfAbsent(action,
                     key -> java.util.concurrent.ConcurrentHashMap.newKeySet())
-                    .add(controller.getBlockPos().toShortString());
+                    .add(owner + "@" + controller.getBlockPos().toShortString());
         } catch (Throwable ignored) {
             // 褰掑睘琛ㄥ彧鏄垽鎹?
         }
@@ -303,8 +304,10 @@ public final class RadarPowerInputs {
             if (lastRead == null || now - lastRead >= 1200L) {
                 READ_AT.put(readKey, now);
                 FireControlCompat.LOGGER.info(
-                        "esm: act read controller={} action={} name={} configured={}",
-                        posOf(controller), action.id(), action.name(), input.configured());
+                        "esm: act read controller={} owner={} action={} name={} configured={}",
+                        posOf(controller),
+                        RadarPowerBind.identityOf(level, controller),
+                        action.id(), action.name(), input.configured());
             }
         } catch (Throwable ignored) {
             // 一行判据不影响求值

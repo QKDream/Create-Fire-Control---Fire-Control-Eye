@@ -119,6 +119,51 @@ public final class RadarPowerBind extends SavedData {
     private final Map<String, Map<com.qkdream.firecontrolcompat.esm.BindAction, Input>> entries =
             new HashMap<>();
 
+    /**
+     * 身份键一律按<b>控制器自己的 level</b> 算（子层控制器就是子层那份）。
+     *
+     * <p>写侧原来用 `player.serverLevel()`（玩家所在=根世界），读侧用控制器 level（子层）——
+     * 两边在"没有子层"时会算出两个键（`p:dim:pos` vs `p:dim:pos`），在现场表现为
+     * `dump owner=s:<uuid>` 而 `read configured=false`。现在写/读都先归一到控制器自己的 level。</p>
+     */
+    private static Level ownLevel(Level fallback, net.minecraft.world.level.block.entity.BlockEntity controller) {
+        try {
+            Level own = controller == null ? null : controller.getLevel();
+            if (own != null) {
+                return own;
+            }
+        } catch (Throwable ignored) {
+            // 退回调用方给的 level
+        }
+        return fallback;
+    }
+
+    /** 这台计算机可能的身份键：正规键（控制器自己的 level）在前，兜底键（调用方 level）在后。 */
+    private static java.util.List<String> keysOf(Level level,
+            StabilizerControllerBlockEntity controller) {
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        try {
+            keys.add(RadarNameStore.keyOf(ownLevel(level, controller), controller));
+        } catch (Throwable ignored) {
+            // 正规键算不出来就只试兜底键
+        }
+        try {
+            keys.add(RadarNameStore.keyOf(level, controller));
+        } catch (Throwable ignored) {
+            // 兜底键也算不出来
+        }
+        return new java.util.ArrayList<>(keys);
+    }
+
+    /** 正规身份键（诊断/判据用）。 */
+    public static String identityOf(Level level, StabilizerControllerBlockEntity controller) {
+        try {
+            return RadarNameStore.keyOf(ownLevel(level, controller), controller);
+        } catch (Throwable ignored) {
+            return "-";
+        }
+    }
+
     /** 这台计算机这个动作的绑定；没有就是 {@link #plain()}。 */
     public static Input of(Level level, StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
@@ -128,15 +173,18 @@ public final class RadarPowerBind extends SavedData {
             return plain();
         }
         try {
-            String key = RadarNameStore.keyOf(level, controller);
-            Input filed = table(level, key).get(wanted);
-            if (filed != null) {
-                if (!hasMirror(controller, wanted) && mirror(controller, wanted, filed)) {
-                    BindStoreMirror.logMigrateFromTable(BindStoreMirror.storeOf(wanted), 1);
+            java.util.List<String> keys = keysOf(level, controller);
+            for (String key : keys) {
+                Input filed = table(level, key).get(wanted);
+                if (filed != null) {
+                    if (!hasMirror(controller, wanted) && mirror(controller, wanted, filed)) {
+                        BindStoreMirror.logMigrateFromTable(BindStoreMirror.storeOf(wanted), 1);
+                    }
+                    return filed;
                 }
-                return filed;
             }
-            return rebuild(level, controller, key, wanted);
+            String canonical = keys.isEmpty() ? RadarNameStore.keyOf(level, controller) : keys.get(0);
+            return rebuild(level, controller, canonical, wanted);
         } catch (Throwable ignored) {
             return plain();
         }
@@ -404,11 +452,17 @@ public final class RadarPowerBind extends SavedData {
             return false;
         }
         try {
-            ServerLevel level = player.serverLevel();
+            Level keyLevel = ownLevel(player.serverLevel(), controller);
+            ServerLevel level = IffRadar.serverLevelOf(keyLevel) == null
+                    ? player.serverLevel() : IffRadar.serverLevelOf(keyLevel);
             RadarPowerBind store = store(level);
-            String key = RadarNameStore.keyOf(level, controller);
+            java.util.List<String> keys = keysOf(level, controller);
+            String key = keys.isEmpty() ? RadarNameStore.keyOf(level, controller) : keys.get(0);
             Input updated = change.apply(of(level, controller, wanted));
-            store.entries.computeIfAbsent(key, unused -> new HashMap<>()).put(wanted, updated);
+            // 双写：正规键（控制器 level）+ 兜底键（玩家 level），读侧任一个命中都算。
+            for (String candidate : keys.isEmpty() ? java.util.List.of(key) : keys) {
+                store.entries.computeIfAbsent(candidate, unused -> new HashMap<>()).put(wanted, updated);
+            }
             // 同时写到计算机自己身上（按动作分键），蓝图复制才带得走。
             mirror(controller, wanted, updated);
             store.setDirty();

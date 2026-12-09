@@ -339,13 +339,23 @@ public final class RadarPowerInputs {
                 return;
             }
             PROBE_AT.put(id, now);
-            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner owner =
-                    com.qkdream.firecontrolcompat.esm.EsmHoldState.owner(controller, type);
-            java.util.Set<String> pressedKeys = owner.player() == null ? java.util.Set.of()
-                    : com.qkdream.firecontrolcompat.esm.EsmHoldState.of(owner.player().getUUID());
+            // 一次说清是哪一步丢的：找到的人 / 找到的方式 / 他的两套键 / 命中来源 / 记录年龄。
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner holder =
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.ownerHolding(controller, type, key);
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot snapshot =
+                    holder.player() == null
+                            ? com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot.EMPTY
+                            : com.qkdream.firecontrolcompat.esm.EsmHoldState
+                                    .snapshot(holder.player().getUUID());
+            java.util.Set<String> pressedKeys = new java.util.LinkedHashSet<>(snapshot.pressed());
+            pressedKeys.addAll(snapshot.raw());
             FireControlCompat.LOGGER.info(
-                    "esm: act probe action={} type={} boundKey={} pressedKeys={} matched={} via={}",
-                    action.id(), type, key, pressedKeys, matched, matchVia == null ? "none" : matchVia);
+                    "esm: act probe action={} type={} boundKey={} holdPlayer={} holdVia={} "
+                            + "holdAge={}ms holdPressed={} holdRaw={} pressedKeys={} matched={} via={}",
+                    action.id(), type, key,
+                    holder.player() == null ? "-" : holder.player().getUUID().toString().substring(0, 8),
+                    holder.via(), snapshot.ageMs(), snapshot.pressed(), snapshot.raw(), pressedKeys,
+                    matched, matchVia == null ? "none" : matchVia);
         } catch (Throwable ignored) {
             // 一行判据不影响触发
         }

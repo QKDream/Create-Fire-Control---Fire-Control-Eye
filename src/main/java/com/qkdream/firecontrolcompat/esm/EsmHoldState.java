@@ -148,6 +148,8 @@ public final class EsmHoldState {
             }
             Set<String> pressed = owner != null && owner.player() != null
                     ? of(owner.player().getUUID()) : Set.of();
+            long age = owner != null && owner.player() != null
+                    ? snapshot(owner.player().getUUID()).ageMs() : -1L;
             String via = owner == null ? "none" : owner.via();
             String player = owner == null || owner.player() == null ? "-"
                     : shortId(owner.player().getUUID());
@@ -160,8 +162,8 @@ public final class EsmHoldState {
             LOGGED_AT.put(key, now);
             LOG_SIG.put(key, signature);
             FireControlCompat.LOGGER.info(
-                    "ecm: hold owner controller={} via={} player={} pressed={}",
-                    controller.getBlockPos().toShortString(), via, player, pressed);
+                    "ecm: hold owner controller={} via={} player={} age={}ms pressed={}",
+                    controller.getBlockPos().toShortString(), via, player, age, pressed);
         } catch (Throwable ignored) {
             // 一行判据不值得打断求值
         }
@@ -180,8 +182,9 @@ public final class EsmHoldState {
     /**
      * 同 {@link #pressedByOperator}，但返回命中来源：{@code raw} / {@code signal} / {@code null}。
      *
-     * <p>全键盘槽存的是 {@code key_82} 这种原始键码，只在上游键位表里找不到 —— 只有 {@code raw}
-     * 那一路能命中；线控普通/高级则走 {@code signal} 那一路。</p>
+     * <p><b>逐级试到"真的按着"为止</b>：遥控会话（先本类型、再另外两类）→ 座席 → 跟前 16 格。
+     * 之前是"先找到人、再问有没有按"，于是一个**存在但不按键**的会话玩家会把真正按键的那位挡住，
+     * 表现就是"hold 有数据、动作用不到"。</p>
      */
     public static String pressedViaOperator(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String key) {
@@ -190,7 +193,7 @@ public final class EsmHoldState {
         }
         long started = com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.begin();
         try {
-            Owner owner = owner(controller, type);
+            Owner owner = ownerHolding(controller, type, key);
             if (owner.player() == null) {
                 return null;
             }
@@ -203,6 +206,76 @@ public final class EsmHoldState {
             return null;
         } finally {
             com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.record(started);
+        }
+    }
+
+    /**
+     * 依次问四级操作手，返回<b>第一个真的按着这个键</b>的那一位（都不按就是 {@code none}）。
+     *
+     * <p>顺序：本类型遥控会话 → 其余两类会话（玩家可能用另一种控制器在操作）→ 座席 → 跟前 16 格。</p>
+     */
+    public static Owner ownerHolding(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type, String key) {
+        if (controller == null) {
+            return new Owner(null, "none");
+        }
+        for (RemoteControllerCompat.Type candidate : new RemoteControllerCompat.Type[] {
+                type, RemoteControllerCompat.Type.NORMAL, RemoteControllerCompat.Type.ADVANCED,
+                RemoteControllerCompat.Type.WIRELESS}) {
+            if (candidate == null) {
+                continue;
+            }
+            try {
+                ServerPlayer active = RemoteControlTracker.findActivePlayer(controller, candidate);
+                if (active != null && pressedVia(active.getUUID(), key) != null) {
+                    return new Owner(active, "session");
+                }
+            } catch (Throwable ignored) {
+                // 这一类会话读不到就试下一级
+            }
+        }
+        try {
+            ServerPlayer seated = com.qkdream.firecontrolcompat.sonar.SonarLock
+                    .operatorOf(controller);
+            if (seated != null && pressedVia(seated.getUUID(), key) != null) {
+                return new Owner(seated, "seat");
+            }
+        } catch (Throwable ignored) {
+            // 座席读不到就试最近的人
+        }
+        try {
+            for (ServerPlayer nearby : nearbyPlayers(controller)) {
+                if (pressedVia(nearby.getUUID(), key) != null) {
+                    return new Owner(nearby, "near");
+                }
+            }
+        } catch (Throwable ignored) {
+            // 一个都读不到
+        }
+        return new Owner(null, "none");
+    }
+
+    /**
+     * 一份"这个玩家现在按着什么"的快照（诊断用）。
+     *
+     * @param present  有没有这条记录
+     * @param ageMs    距离上一次收到包多久（毫秒；{@code -1} 表示没有记录）
+     */
+    public record Snapshot(boolean present, Set<String> pressed, Set<String> raw, long ageMs) {
+        public static final Snapshot EMPTY = new Snapshot(false, Set.of(), Set.of(), -1L);
+    }
+
+    /** 取快照（含 age），给探针判据用：一眼分清"没收到"还是"早过期了"。 */
+    public static Snapshot snapshot(UUID player) {
+        try {
+            Held held = player == null ? null : HELD.get(player);
+            if (held == null) {
+                return Snapshot.EMPTY;
+            }
+            return new Snapshot(true, held.pressed(), held.raw(),
+                    System.currentTimeMillis() - held.acceptedAtMillis());
+        } catch (Throwable ignored) {
+            return Snapshot.EMPTY;
         }
     }
 
@@ -227,31 +300,35 @@ public final class EsmHoldState {
         }
     }
 
-    /** 计算机跟前 16 格内最近的玩家（站着操作地面计算机的兜底）。 */
-    private static ServerPlayer nearestNearby(StabilizerControllerBlockEntity controller) {
+    /** 计算机跟前 16 格内的玩家，按距离由近到远。 */
+    private static java.util.List<ServerPlayer> nearbyPlayers(
+            StabilizerControllerBlockEntity controller) {
+        java.util.List<ServerPlayer> out = new java.util.ArrayList<>();
         try {
             net.minecraft.world.level.Level level = controller.getLevel();
             if (level == null) {
-                return null;
+                return out;
             }
             net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
                     .worldCenter(level, controller.getBlockPos());
-            ServerPlayer best = null;
-            double bestDistance = Double.MAX_VALUE;
             for (net.minecraft.world.entity.player.Player player : level.players()) {
-                if (!(player instanceof ServerPlayer serverPlayer)) {
-                    continue;
-                }
-                double distance = player.distanceToSqr(at);
-                if (distance <= 256.0D && distance < bestDistance) {
-                    bestDistance = distance;
-                    best = serverPlayer;
+                if (player instanceof ServerPlayer serverPlayer
+                        && player.distanceToSqr(at) <= 256.0D) {
+                    out.add(serverPlayer);
                 }
             }
-            return best;
+            out.sort(java.util.Comparator.comparingDouble(
+                    player -> player.distanceToSqr(at)));
         } catch (Throwable ignored) {
-            return null;
+            // 读不到就当跟前没人
         }
+        return out;
+    }
+
+    /** 计算机跟前 16 格内最近的玩家（站着操作地面计算机的兜底）。 */
+    private static ServerPlayer nearestNearby(StabilizerControllerBlockEntity controller) {
+        java.util.List<ServerPlayer> nearby = nearbyPlayers(controller);
+        return nearby.isEmpty() ? null : nearby.get(0);
     }
 
     /** 这个玩家现在按着的键（两套并集，诊断日志用）。 */

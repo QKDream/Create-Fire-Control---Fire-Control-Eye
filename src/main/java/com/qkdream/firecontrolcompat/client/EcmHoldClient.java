@@ -35,6 +35,14 @@ public final class EcmHoldClient {
     /** 按住不放时补发间隔（tick）。 */
     private static final int KEEPALIVE_TICKS = 10;
 
+    /**
+     * 什么都没按时的空集心跳（tick）。
+     *
+     * <p>没有这一条，服务端在 8 秒后会因为"没收到新包"把记录整个过期掉，判据就变成
+     * {@code found=0}，分不清"没人按"和"包没到"。10 秒一次空集，两条就分得开了。</p>
+     */
+    private static final int EMPTY_HEARTBEAT_TICKS = 200;
+
     /** 扫描的键码范围（GLFW 可见键 32..348）。 */
     private static final int KEY_FROM = 32;
     private static final int KEY_TO = 348;
@@ -66,9 +74,12 @@ public final class EcmHoldClient {
             Sets sets = screenOpen ? Sets.EMPTY : collect(minecraft);
             long now = minecraft.level.getGameTime();
             boolean changed = !sets.equals(last) || screenOpen != lastScreenOpen;
-            boolean keepAlive = (!sets.pressed().isEmpty() || !sets.raw().isEmpty())
+            boolean empty = sets.pressed().isEmpty() && sets.raw().isEmpty();
+            boolean keepAlive = !empty
                     && (lastSentTick < 0L || now - lastSentTick >= KEEPALIVE_TICKS);
-            if (!changed && !keepAlive) {
+            boolean emptyHeartbeat = empty
+                    && (lastSentTick < 0L || now - lastSentTick >= EMPTY_HEARTBEAT_TICKS);
+            if (!changed && !keepAlive && !emptyHeartbeat) {
                 return;
             }
             lastScreenOpen = screenOpen;

@@ -190,6 +190,44 @@ public final class EsmHoldState {
         return all;
     }
 
+    /**
+     * <b>反方向</b>：谁按着这个键（不必在控制器跟前）。
+     *
+     * <p>这正是"先认人、再定控制器"需要的那一步：客户端把玩家 UUID 报上来了，服务端不需要靠
+     * 距离去猜。返回的是在线玩家对象（已过期记录不算）。</p>
+     */
+    public static java.util.List<ServerPlayer> pressersOf(StabilizerControllerBlockEntity controller,
+            String key) {
+        java.util.List<ServerPlayer> out = new java.util.ArrayList<>();
+        if (controller == null || key == null || key.isBlank()) {
+            return out;
+        }
+        try {
+            net.minecraft.server.MinecraftServer server = controller.getLevel() == null ? null
+                    : controller.getLevel().getServer();
+            if (server == null || server.getPlayerList() == null) {
+                return out;
+            }
+            long now = System.currentTimeMillis();
+            for (Map.Entry<UUID, Held> entry : HELD.entrySet()) {
+                Held held = entry.getValue();
+                if (held == null || now - held.acceptedAtMillis() > EXPIRY_MS) {
+                    continue;
+                }
+                if (!held.raw().contains(key) && !held.pressed().contains(key)) {
+                    continue;
+                }
+                ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+                if (player != null) {
+                    out.add(player);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 一个都找不到就返回空表
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------------ 操作手
 
     /** 命中的操作手。 */

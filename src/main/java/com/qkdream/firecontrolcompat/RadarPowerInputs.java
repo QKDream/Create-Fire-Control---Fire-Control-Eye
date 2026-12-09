@@ -481,6 +481,33 @@ public final class RadarPowerInputs {
             ServerPlayer operator = operatorOf(controller, type);
             com.qkdream.firecontrolcompat.esm.BindAction wanted = action == null
                     ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action;
+            // 方向倒过来：先在按键记录里认人（客户端报了 UUID，不必靠距离猜），再按这个人找他
+            // 正在操作的那台控制器。只有红石通道（没有"谁按的"）才退回"控制器 → 找人"。
+            if (matchVia != null && key != null && !key.isBlank()) {
+                try {
+                    java.util.List<ServerPlayer> pressers =
+                            com.qkdream.firecontrolcompat.esm.EsmHoldState.pressersOf(controller, key);
+                    if (!pressers.isEmpty()) {
+                        operator = pressers.get(0);
+                        for (ServerPlayer candidate : pressers) {
+                            if (resolveOwner(candidate).controller() == controller) {
+                                operator = candidate;
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // 认不出来就用原来的操作手
+                }
+            }
+            OwnerRef owner = resolveOwner(operator);
+            FireControlCompat.LOGGER.info(
+                    "esm: act operator action={} player={} viaOwner={} ownerController={} "
+                            + "actionController={} match={}",
+                    wanted.id(), operator == null ? "-"
+                            : operator.getUUID().toString().substring(0, 8),
+                    owner.via(), posOf(owner.controller()), posOf(controller),
+                    owner.controller() == controller);
             FireControlCompat.LOGGER.info("bind: action={} via={}", wanted.id(), via);
             switch (wanted) {
                 case RADAR_POWER -> {
@@ -506,6 +533,10 @@ public final class RadarPowerInputs {
                 case ESM_DECEIVE -> {
                     // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达/键名来源）。
                     String reason = matchVia == null ? "no-key" : esmReason(controller, operator, true);
+                    if (!"no-key".equals(reason) && owner.controller() != null
+                            && owner.controller() != controller) {
+                        reason = "wrong-controller";
+                    }
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmJamming
                                     .deceive(operator, controller);
@@ -518,6 +549,10 @@ public final class RadarPowerInputs {
                 }
                 case ESM_BARRAGE -> {
                     String reason = matchVia == null ? "no-key" : esmReason(controller, operator, false);
+                    if (!"no-key".equals(reason) && owner.controller() != null
+                            && owner.controller() != controller) {
+                        reason = "wrong-controller";
+                    }
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmBarrage.toggle(operator, via);
                     FireControlCompat.LOGGER.info(
@@ -574,10 +609,77 @@ public final class RadarPowerInputs {
         return controller == null ? "-" : controller.getBlockPos().toShortString();
     }
 
-    /** 计算机跟前 {@code radius} 格内最近的玩家（红石通道的操作手兜底）。 */
-    private static ServerPlayer nearestPlayer(StabilizerControllerBlockEntity controller,
+    /**
+     * 玩家 → 他正在操作的那台控制器。
+     *
+     * <p>顺序照上游：遥控会话（{@link RemoteControlTracker#findInputController}）→ 座席
+     * （{@code ControllerTracker.findForVehicle}，与 {@code SonarLock.operatorOf} 同一判据）→
+     * 他跟前 16 格内最近的一台。</p>
+     */
+    private record OwnerRef(ServerPlayer player, String via, StabilizerControllerBlockEntity controller) {
+        static final OwnerRef NONE = new OwnerRef(null, "none", null);
+    }
+
+    private static OwnerRef resolveOwner(ServerPlayer player) {
+        if (player == null) {
+            return OwnerRef.NONE;
+        }
+        try {
+            StabilizerControllerBlockEntity session = RemoteControlTracker.findInputController(player);
+            if (session != null) {
+                return new OwnerRef(player, "session", session);
+            }
+        } catch (Throwable ignored) {
+            // 试座席
+        }
+        try {
+            if (player.getVehicle() != null && player.level() != null) {
+                StabilizerControllerBlockEntity seat = com.hooya.stabilizedturret.content.controller
+                        .ControllerTracker.findForVehicle(player.level(), player.getVehicle());
+                if (seat != null) {
+                    return new OwnerRef(player, "seat", seat);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 试最近
+        }
+        StabilizerControllerBlockEntity near = nearestController(player, 16.0D);
+        return near == null ? new OwnerRef(player, "none", null) : new OwnerRef(player, "near", near);
+    }
+
+    /** 玩家跟前 {@code radius} 格内最近的已加载控制器。 */
+    private static StabilizerControllerBlockEntity nearestController(ServerPlayer player,
             double radius) {
         try {
+            if (player == null || player.level() == null) {
+                return null;
+            }
+            net.minecraft.world.phys.Vec3 at = player.position();
+            double limit = radius * radius;
+            StabilizerControllerBlockEntity best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (StabilizerControllerBlockEntity candidate : com.hooya.stabilizedturret.content
+                    .controller.ControllerTracker.loadedControllers()) {
+                if (candidate == null || candidate.isRemoved() || candidate.getLevel() == null) {
+                    continue;
+                }
+                net.minecraft.world.phys.Vec3 centre = com.qkdream.firecontrolcompat.SubLevelPositions
+                        .worldCenter(candidate.getLevel(), candidate.getBlockPos());
+                double distance = centre.distanceToSqr(at);
+                if (distance <= limit && distance < bestDistance) {
+                    bestDistance = distance;
+                    best = candidate;
+                }
+            }
+            return best;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 计算机跟前 {@code radius} 格内最近的玩家（红石通道的操作手兜底）。 */
+    private static ServerPlayer nearestPlayer(StabilizerControllerBlockEntity controller,
+            double radius) {        try {
             Level level = controller == null ? null : controller.getLevel();
             if (level == null) {
                 return null;

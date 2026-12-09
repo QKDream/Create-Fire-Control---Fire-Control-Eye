@@ -164,6 +164,13 @@ public final class RadarPowerBind extends SavedData {
         }
     }
 
+    /** 旧表迁移只尝试一次（内存标记，防每 tick 重迁移）。 */
+    private static final java.util.Map<Object, Boolean> MIGRATION_TRIED =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    /** 迁移成功后在 BE 上留下的标记（重启后不再查旧表）。 */
+    public static final String MIGRATED_KEY = "firecontrolcompat:migrated_radar_power";
+
     /** 这台计算机这个动作的绑定；没有就是 {@link #plain()}。 */
     public static Input of(Level level, StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
@@ -178,7 +185,11 @@ public final class RadarPowerBind extends SavedData {
             if (fromBe != null && fromBe.configured()) {
                 return fromBe;
             }
-            // ② 旧表兜底（只读一次）：命中就写回 BE 并留迁移日志。
+            // ② 旧表兜底：每台控制器只尝试一次（内存 + BE 标记），否则会每 tick 重迁移（现场 10237 行）。
+            if (MIGRATION_TRIED.put(controller, Boolean.TRUE) != null
+                    || controller.getPersistentData().getBoolean(MIGRATED_KEY)) {
+                return plain();
+            }
             java.util.List<String> keys = keysOf(level, controller);
             for (String key : keys) {
                 Input filed = table(level, key).get(wanted);
@@ -205,6 +216,14 @@ public final class RadarPowerBind extends SavedData {
                             }
                         } catch (Throwable ignored) {
                             // 清不掉不影响读取
+                        }
+                    }
+                    if (migrated || hasMirror(controller, wanted)) {
+                        try {
+                            controller.getPersistentData().putBoolean(MIGRATED_KEY, true);
+                            controller.setChanged();
+                        } catch (Throwable ignored) {
+                            // 标记写不进去只会多试一次
                         }
                     }
                     FireControlCompat.LOGGER.info(
@@ -591,36 +610,44 @@ public final class RadarPowerBind extends SavedData {
             return;
         }
         try {
-            RadarPowerBind store = storeOf(level);
-            if (store == null) {
-                sink.accept("store=none level=" + (level == null ? "-" : level.dimension().location()));
-                return;
-            }
-            if (store.entries.isEmpty()) {
-                sink.accept("store=empty size=0");
-                return;
-            }
+            // 只读 BE（与 read/触发同源），不再读旧 SavedData；也不再打印 s:/p: 身份键。
             int lines = 0;
-            for (java.util.Map.Entry<String, java.util.Map<com.qkdream.firecontrolcompat.esm.BindAction,
-                    Input>> owner : store.entries.entrySet()) {
-                for (java.util.Map.Entry<com.qkdream.firecontrolcompat.esm.BindAction, Input> entry
-                        : owner.getValue().entrySet()) {
-                    Input input = entry.getValue();
-                    if (input == null) {
+            for (StabilizerControllerBlockEntity controller
+                    : ControllerTracker.loadedControllers()) {
+                if (controller == null || controller.isRemoved()) {
+                    continue;
+                }
+                String sub = "none";
+                try {
+                    java.util.UUID id = ControllerTracker.controllerSubLevelId(controller);
+                    if (id != null) {
+                        sub = id.toString();
+                    }
+                } catch (Throwable ignored) {
+                    sub = "?";
+                }
+                for (com.qkdream.firecontrolcompat.esm.BindAction action
+                        : com.qkdream.firecontrolcompat.esm.BindAction.values()) {
+                    Input be = mirrored(controller, action);
+                    boolean configured = be != null && be.configured();
+                    if (!configured) {
                         continue;
                     }
-                    sink.accept("owner=" + owner.getKey() + " action=" + entry.getKey().id()
-                            + " configured=" + input.configured()
-                            + " first=" + describe(input.first())
-                            + " second=" + describe(input.second())
-                            + " normal=" + blankToDash(input.normalKey())
-                            + " advanced=" + blankToDash(input.advancedKey())
-                            + " wireless=" + blankToDash(input.wirelessKey()));
+                    sink.accept("controller=" + controller.getBlockPos().toShortString()
+                            + " sublevel=" + sub + " action=" + action.id()
+                            + " configured=true normal=" + blankToDash(be.normalKey())
+                            + " advanced=" + blankToDash(be.advancedKey())
+                            + " wireless=" + blankToDash(be.wirelessKey())
+                            + " first=" + describe(be.first())
+                            + " second=" + describe(be.second()));
                     if (++lines >= 60) {
                         sink.accept("... truncated at 60 lines");
                         return;
                     }
                 }
+            }
+            if (lines == 0) {
+                sink.accept("store=empty controllers=" + ControllerTracker.loadedControllers().size());
             }
         } catch (Throwable failure) {
             sink.accept("dump failed: " + failure.getClass().getSimpleName());

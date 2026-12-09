@@ -37,8 +37,8 @@ public final class RwrGate {
     /** 这台雷达上一次判据之后被丢掉了多少条威胁。 */
     private static final Map<BlockPos, Integer> DROPPED = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** 判据间隔（tick）。 */
-    private static final int PERIOD = 20;
+    /** 判据间隔（tick）：内容不变时 200 tick 一行；丢了新威胁才提前打。 */
+    private static final int PERIOD = 200;
 
     private RwrGate() {
     }
@@ -76,7 +76,9 @@ public final class RwrGate {
                 }
                 long now = level.getGameTime();
                 Long last = LAST_REPORT.get(controller);
-                if (last != null && now - last < PERIOD) {
+                Integer pendingDrops = DROPPED.get(controller.getBlockPos().immutable());
+                boolean droppedSomething = pendingDrops != null && pendingDrops > 0;
+                if (!droppedSomething && last != null && now - last < PERIOD) {
                     continue;
                 }
                 LAST_REPORT.put(controller, now);

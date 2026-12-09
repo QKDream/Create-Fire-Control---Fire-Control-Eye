@@ -87,12 +87,12 @@ public abstract class RadarPowerEmitterMixin {
         }
     }
 
-    /** {@code anti-rad: emitter=<pos> gated=true reason=radar-off scanned=<n> kept=<n>}，20 tick 限频。 */
+    /** {@code anti-rad: emitter=<pos> gated=true reason=radar-off scanned=<n> kept=<n>}，200 tick 限频。 */
     private static void reportAntiRad(Level level, BindingRef ref, int scanned, int kept) {
         try {
             BlockPos pos = ref == null ? null : ref.pos();
             long now = level == null ? 0L : level.getGameTime();
-            if (lastAntiRadLog >= 0L && now - lastAntiRadLog < 20L) {
+            if (lastAntiRadLog >= 0L && now - lastAntiRadLog < 200L) {
                 return;
             }
             lastAntiRadLog = now;

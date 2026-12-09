@@ -27,6 +27,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(RwrThreatCollector.class)
 public abstract class RwrThreatFilterMixin {
 
+    /** 扫描汇总判据的限频（tick）。 */
+    private static long lastDropLog = -1L;
+
     /**
      * 雷达关掉之后 RWR 整体静音。
      *
@@ -73,6 +76,7 @@ public abstract class RwrThreatFilterMixin {
         // RWR 是被动接收机：我自己的雷达关没关，跟"别人还在照我"没有关系。真正该消失的是
         // "来自一台已经关掉的雷达"的那条威胁 —— 这样无论谁在接收，都不会再因它而响。
         List<RwrThreat> alive = new ArrayList<>(threats.size());
+        int dropped = 0;
         for (RwrThreat threat : threats) {
             StabilizerControllerBlockEntity emitter = null;
             if (threat != null && threat.type() != RwrThreat.Type.MSL) {
@@ -84,11 +88,23 @@ public abstract class RwrThreatFilterMixin {
             }
             if (emitter != null && RadarPower.isOff(emitter)) {
                 RwrGate.recordDrop(emitter);
-                FireControlCompat.LOGGER.debug("rwr: drop emitter={} reason=radar-off",
-                        emitter.getBlockPos().toShortString());
+                dropped++;
                 continue;
             }
             alive.add(threat);
+        }
+        if (dropped > 0) {
+            // 一次扫描汇总一行（逐条的明细只留 debug）：{@code rwr: drop scanned=<n> dropped=<n>}
+            try {
+                long now = level.getGameTime();
+                if (lastDropLog < 0L || now - lastDropLog >= 40L) {
+                    lastDropLog = now;
+                    FireControlCompat.LOGGER.info(
+                            "rwr: drop scanned={} dropped={} reason=radar-off", threats.size(), dropped);
+                }
+            } catch (Throwable ignored) {
+                // 一行判据不影响过滤
+            }
         }
         threats = alive;
         if (threats.isEmpty()) {

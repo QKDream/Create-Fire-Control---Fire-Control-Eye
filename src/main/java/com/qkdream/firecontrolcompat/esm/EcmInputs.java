@@ -8,6 +8,7 @@ import com.hooya.stabilizedturret.content.controller.RemoteInputTracker;
 import com.hooya.stabilizedturret.content.controller.RemoteTerminalDetector;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.qkdream.firecontrolcompat.FireControlCompat;
+import com.qkdream.firecontrolcompat.PerfProbe;
 import com.qkdream.firecontrolcompat.network.EcmSignalPayload;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -46,10 +47,13 @@ public final class EcmInputs {
 
     /** 求值周期（tick）。验收要求 20。 */
     /**
-     * 采样周期（tick）。切换式只需要抓住"按下的那一瞬间"，采太稀会把一次短按整段错过，
-     * 所以从 20 缩到 5（判据日志仍然按 {@link #HEARTBEAT} 限频，不会跟着变密）。
+     * 采样周期（tick）。切换式只需要抓住"按下的那一瞬间"，采太稀会把一次短按整段错过；
+     * 10 tick（0.5 秒）是折中：再短只是多花 CPU（20 → 10 是从 5 退回的实测取舍）。
+     *
+     * <p>按键本身是"客户端变化即发"，服务端收到的是完整集合，所以漏按风险主要在"按住不足
+     * 10 tick 的极短点击"上。</p>
      */
-    private static final int PERIOD = 5;
+    private static final int PERIOD = 10;
 
     /** 状态没变时补一行的间隔（tick），5 秒。 */
     private static final int HEARTBEAT = 100;
@@ -230,12 +234,20 @@ public final class EcmInputs {
             if (tick % PERIOD != 0L) {
                 return;
             }
-            tick(tick);
-            // 客户端 RWR 表也要按"来源已关"过滤：把已关辐射源坐标同步下去（20 tick / 变化时）。
+            long started = PerfProbe.ECM_EVAL.begin();
+            try {
+                tick(tick);
+            } finally {
+                PerfProbe.ECM_EVAL.record(started);
+            }
+            // 客户端 RWR 表也要按"来源已关"过滤：只在集合变化 / 200 tick 心跳时同步。
+            long broadcastStart = PerfProbe.RWR_BROADCAST.begin();
             try {
                 com.qkdream.firecontrolcompat.RwrGate.broadcast(event.getServer());
             } catch (Throwable ignored) {
                 // 同步失败不影响服务端结果
+            } finally {
+                PerfProbe.RWR_BROADCAST.record(broadcastStart);
             }
         } catch (Throwable ignored) {
             // 一条链路失败不该让服务器 tick 抛出
@@ -306,9 +318,14 @@ public final class EcmInputs {
         boolean available = available();
         // 判据：这台计算机被谁操作、走哪一级认出来的、他按着什么（20 tick 限频）。
         EsmHoldState.logOwner(controller);
-        // 判据：槽里到底有没有键（100 tick 一行，与 eval 心跳同拍）。
+        // 判据：槽里到底有没有键 —— 只在槽值变化时打（或 400 tick 一次兜底），不再每秒一行。
         if (tick % HEARTBEAT == 0L) {
-            EcmBind.logRead(controller, input);
+            String signature = input.save().toString();
+            String previous = READ_SIG.get(controller);
+            if (!signature.equals(previous) || tick % (HEARTBEAT * 4) == 0L) {
+                READ_SIG.put(controller, signature);
+                EcmBind.logRead(controller, input);
+            }
         }
         // 无线红石两槽只看终端信号；三条遥控再看"客户端说它按着"。
         boolean wa = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
@@ -365,6 +382,14 @@ public final class EcmInputs {
     private static final Map<StabilizerControllerBlockEntity, Long> MATCH_LOGGED_AT =
             new IdentityHashMap<>();
 
+    /** 上一次 hold-match 的内容签名（变了才立刻打）。 */
+    private static final Map<StabilizerControllerBlockEntity, String> MATCH_SIG =
+            new IdentityHashMap<>();
+
+    /** 上一次 bind-read 的内容签名（槽值变了才打，省掉每秒一行）。 */
+    private static final Map<StabilizerControllerBlockEntity, String> READ_SIG =
+            new IdentityHashMap<>();
+
     private static void logHoldMatch(StabilizerControllerBlockEntity controller, long tick,
             EcmBind.EcmInput input, Eval eval) {
         try {
@@ -377,13 +402,16 @@ public final class EcmInputs {
                 return;
             }
             long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            int hits = (eval.wa() ? 1 : 0) + (eval.wb() ? 1 : 0) + (eval.r1() ? 1 : 0)
+                    + (eval.r2() ? 1 : 0) + (eval.r3() ? 1 : 0);
+            String signature = pressed + "|" + hits;
             Long last = MATCH_LOGGED_AT.get(controller);
-            if (last != null && now - last < 20L) {
+            boolean same = signature.equals(MATCH_SIG.get(controller));
+            if (same && last != null && now - last < 200L) {
                 return;
             }
             MATCH_LOGGED_AT.put(controller, now);
-            int hits = (eval.wa() ? 1 : 0) + (eval.wb() ? 1 : 0) + (eval.r1() ? 1 : 0)
-                    + (eval.r2() ? 1 : 0) + (eval.r3() ? 1 : 0);
+            MATCH_SIG.put(controller, signature);
             FireControlCompat.LOGGER.info(
                     "ecm: hold match controller={} pressed={} wa={} wb={} r1={} r2={} r3={} hits={}",
                     controller.getBlockPos().toShortString(), pressed, onOff(eval.wa()),

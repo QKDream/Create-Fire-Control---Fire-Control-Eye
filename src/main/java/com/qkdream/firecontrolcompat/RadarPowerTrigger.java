@@ -39,11 +39,18 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class RadarPowerTrigger {
 
-    /** 判据行限频：每台计算机至少隔这么多 tick 才允许再打一行。 */
+    /** 判据行限频：内容不变时每台至少隔这么多 tick 才允许再打一行。 */
     private static final int THROTTLE_TICKS = 20;
+
+    /** 内容不变时的兜底心跳（tick）。 */
+    private static final int HEARTBEAT_TICKS = 200;
 
     /** 每台计算机上一次打判据的 tick（{@link #observe} 用）。 */
     private static final Map<StabilizerControllerBlockEntity, Long> LAST_OBSERVED =
+            new IdentityHashMap<>();
+
+    /** 上一次判据的内容签名（变了立刻打）。 */
+    private static final Map<StabilizerControllerBlockEntity, String> LAST_SIG =
             new IdentityHashMap<>();
 
     /** 一次判定的结果：谁被应用、一共几台共用这个键、其余几台被跳过。 */
@@ -87,6 +94,7 @@ public final class RadarPowerTrigger {
      * 一行日志打成掉帧源。</p>
      */
     public static void observe(StabilizerControllerBlockEntity controller) {
+        long started = PerfProbe.RADAR_TRIGGER.begin();
         try {
             if (controller == null || controller.isRemoved()) {
                 return;
@@ -109,16 +117,25 @@ public final class RadarPowerTrigger {
             if (last != null && now - last < THROTTLE_TICKS) {
                 return;
             }
-            LAST_OBSERVED.put(controller, now);
             int shared = RadarPowerBind.shareCount(level,
                     com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER, bound.type(),
                     bound.key());
+            boolean on = RadarPower.isOn(controller);
+            String signature = bound.key() + "|" + Math.max(1, shared) + "|" + on;
+            boolean same = signature.equals(LAST_SIG.get(controller));
+            if (same && last != null && now - last < HEARTBEAT_TICKS) {
+                return;
+            }
+            LAST_OBSERVED.put(controller, now);
+            LAST_SIG.put(controller, signature);
             FireControlCompat.LOGGER.info(
                     "radar-power: trigger key={} target={} on={} shared-key={}",
                     bound.key(), controller.getBlockPos().toShortString(),
-                    RadarPower.isOn(controller), Math.max(1, shared));
+                    on ? "on" : "off", Math.max(1, shared));
         } catch (Throwable ignored) {
             // 一行判据不值得把一个每 tick 被问很多次的方法弄抛。
+        } finally {
+            PerfProbe.RADAR_TRIGGER.record(started);
         }
     }
 
@@ -220,5 +237,6 @@ public final class RadarPowerTrigger {
     /** 服务器停掉时把限频表清掉。 */
     public static void clear() {
         LAST_OBSERVED.clear();
+        LAST_SIG.clear();
     }
 }

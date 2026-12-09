@@ -72,8 +72,7 @@ public class PodSlot extends SavedData {
                 }
             }
             if (filed != null) {
-                FireControlCompat.LOGGER.info("pod-slot: read controller={} key={} from=index value={}",
-                        controller.getBlockPos().toShortString(), hitKey, filed.toShortString());
+                logIndexRead(controller, hitKey, filed);
                 // 1.80：镜像只是副本，写它失败绝不能把"账本里已经读到了"作废。
                 // 之前这里任何异常都会落到最外层 catch ⇒ 返回 null ⇒ bound() 报 pod=-，
                 // 而日志里明明有 "read ... from=index value=..."。
@@ -119,6 +118,35 @@ public class PodSlot extends SavedData {
 
     /** 读失败/镜像失败各打一次（每台 100 tick 最多一行），把异常类型直接写出来。 */
     private static final Map<BlockPos, Long> READ_FAIL_AT = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 索引读判据的限频：值变了立刻一行，不变每 400 tick 一行（原来每次读都打，一分钟几百行）。 */
+    private static final Map<BlockPos, String> READ_SIG = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<BlockPos, Long> READ_AT = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int READ_LOG_TICKS = 400;
+
+    private static void logIndexRead(StabilizerControllerBlockEntity controller, String key,
+            BlockPos value) {
+        try {
+            if (controller == null || value == null) {
+                return;
+            }
+            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            BlockPos id = controller.getBlockPos().immutable();
+            String signature = key + "|" + value.asLong();
+            boolean same = signature.equals(READ_SIG.get(id));
+            Long last = READ_AT.get(id);
+            if (same && last != null && now - last < READ_LOG_TICKS) {
+                return;
+            }
+            READ_SIG.put(id, signature);
+            READ_AT.put(id, now);
+            FireControlCompat.LOGGER.info(
+                    "pod-slot: read controller={} key={} from=index value={}",
+                    controller.getBlockPos().toShortString(), key, value.toShortString());
+        } catch (Throwable ignored) {
+            // 一行判据不影响读取
+        }
+    }
 
     private static void reportRead(BlockPos controller, String reason) {
         try {

@@ -28,8 +28,11 @@ public final class EsmHoldState {
     /** 多久没收到新包就过期（tick）。客户端每 10 tick 补发一次，给足 10 秒容错。 */
     public static final int EXPIRY_TICKS = 200;
 
-    /** 判据限频（每台 20 tick 一行）。 */
-    private static final int LOG_TICKS = 20;
+    /** 判据限频（每处 200 tick 一行，或内容一变立刻一行）。 */
+    private static final int LOG_TICKS = 200;
+
+    /** 判据上一次的内容签名：变了才立刻打，不变就等 {@link #LOG_TICKS}。 */
+    private static final Map<Object, String> LOG_SIG = new ConcurrentHashMap<>();
 
     private record Held(Set<String> pressed, long acceptedAt, long expiresAt, String dimension) {
     }
@@ -50,9 +53,13 @@ public final class EsmHoldState {
         try {
             long now = player.level() == null ? 0L : player.level().getGameTime();
             Set<String> copy = pressed == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(pressed));
+            Held previous = HELD.get(player.getUUID());
             HELD.put(player.getUUID(), new Held(copy, now, now + EXPIRY_TICKS,
                     player.level() == null ? "" : player.level().dimension().location().toString()));
-            // 判据：客户端到底报上来了什么（含空集 —— 那是"松手了"的证据）。
+            // 判据：只在集合真的变了时打（客户端 10 tick 补发的是同一份集合，不能每次都写一行）。
+            if (previous != null && previous.pressed().equals(copy)) {
+                return;
+            }
             FireControlCompat.LOGGER.info("ecm: hold recv player={} pressed={} count={}",
                     shortId(player.getUUID()), copy, copy.size());
         } catch (Throwable ignored) {
@@ -119,11 +126,6 @@ public final class EsmHoldState {
             long now = controller.getLevel() == null ? 0L
                     : controller.getLevel().getGameTime();
             Object key = controller;
-            Long last = LOGGED_AT.get(key);
-            if (last != null && now - last < LOG_TICKS) {
-                return;
-            }
-            LOGGED_AT.put(key, now);
             Owner owner = null;
             for (RemoteControllerCompat.Type type : new RemoteControllerCompat.Type[] {
                     RemoteControllerCompat.Type.NORMAL, RemoteControllerCompat.Type.ADVANCED,
@@ -135,12 +137,20 @@ public final class EsmHoldState {
             }
             Set<String> pressed = owner != null && owner.player() != null
                     ? of(owner.player().getUUID()) : Set.of();
-            FireControlCompat.LOGGER.info("ecm: hold owner controller={} via={} player={} pressed={}",
-                    controller.getBlockPos().toShortString(),
-                    owner == null ? "none" : owner.via(),
-                    owner == null || owner.player() == null ? "-"
-                            : shortId(owner.player().getUUID()),
-                    pressed);
+            String via = owner == null ? "none" : owner.via();
+            String player = owner == null || owner.player() == null ? "-"
+                    : shortId(owner.player().getUUID());
+            String signature = via + "|" + player + "|" + pressed;
+            Long last = LOGGED_AT.get(key);
+            boolean same = signature.equals(LOG_SIG.get(key));
+            if (same && last != null && now - last < LOG_TICKS) {
+                return;
+            }
+            LOGGED_AT.put(key, now);
+            LOG_SIG.put(key, signature);
+            FireControlCompat.LOGGER.info(
+                    "ecm: hold owner controller={} via={} player={} pressed={}",
+                    controller.getBlockPos().toShortString(), via, player, pressed);
         } catch (Throwable ignored) {
             // 一行判据不值得打断求值
         }
@@ -156,6 +166,7 @@ public final class EsmHoldState {
         if (controller == null || key == null || key.isBlank()) {
             return false;
         }
+        long started = com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.begin();
         try {
             Owner owner = owner(controller, type);
             if (owner.player() == null) {
@@ -169,18 +180,23 @@ public final class EsmHoldState {
             return true;
         } catch (Throwable ignored) {
             return false;
+        } finally {
+            com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.record(started);
         }
     }
 
-    /** 判据：按住被认下来了，并且记录还很新。 */
+    /** 判据：按住被认下来了，并且记录还很新（200 tick 一行，或 via 变了立刻一行）。 */
     private static void logKeep(StabilizerControllerBlockEntity controller, Owner owner, long now) {
         try {
             Object key = "keep:" + controller.getBlockPos().asLong();
+            String signature = owner.via() + "|" + shortId(owner.player().getUUID());
             Long last = LOGGED_AT.get(key);
-            if (last != null && now - last < LOG_TICKS) {
+            boolean same = signature.equals(LOG_SIG.get(key));
+            if (same && last != null && now - last < LOG_TICKS) {
                 return;
             }
             LOGGED_AT.put(key, now);
+            LOG_SIG.put(key, signature);
             UUID id = owner.player().getUUID();
             Held held = HELD.get(id);
             long age = held == null ? -1L : Math.max(0L, now - held.acceptedAt());
@@ -254,6 +270,7 @@ public final class EsmHoldState {
     public static void clear() {
         HELD.clear();
         LOGGED_AT.clear();
+        LOG_SIG.clear();
     }
 
     private static String shortId(UUID id) {

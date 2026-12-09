@@ -57,7 +57,7 @@ public final class EcmClientTick {
                 return;
             }
             long now = minecraft.level.getGameTime();
-            if (lastAliveAt != 0L && now - lastAliveAt < 100L) {
+            if (lastAliveAt != 0L && now - lastAliveAt < 400L) {
                 return;
             }
             lastAliveAt = now;
@@ -78,7 +78,7 @@ public final class EcmClientTick {
                 return;
             }
             long now = minecraft.level.getGameTime();
-            if (now % 100L != 0L) {
+            if (now % 400L != 0L) {
                 return;
             }
             String mode = ClientEsmState.mode();

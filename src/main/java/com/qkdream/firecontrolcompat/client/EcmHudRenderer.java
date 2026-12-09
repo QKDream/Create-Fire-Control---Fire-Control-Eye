@@ -78,7 +78,7 @@ public final class EcmHudRenderer {
             boolean bound = mode != null && !"nojammer".equals(mode);
             boolean on = EcmState.enabled();
             if (minecraft != null && minecraft.level != null
-                    && minecraft.level.getGameTime() % 100L == 0L) {
+                    && minecraft.level.getGameTime() % 200L == 0L) {
                 com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
                         "ecm: hud visible={} reason={} jammer={} state={}", bound,
                         bound ? "bound" : "no-jammer", mode == null ? "-" : mode,

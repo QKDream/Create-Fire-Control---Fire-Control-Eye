@@ -543,6 +543,11 @@ public final class RadarBlindZone {
                 UUID id,
                 double distance, double need, double lowest, double targetGround, boolean visible,
                 boolean blind, String reason, String kind) {
+            // 明细行默认不打（一场几千行）；计数照常走，每 10 秒汇总一行。
+            count(blind);
+            if (!com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                return;
+            }
             if (!this.logDue || this.logged >= LOG_LINES_PER_BATCH) {
                 return;
             }
@@ -563,6 +568,32 @@ public final class RadarBlindZone {
                     Double.isFinite(targetGround) ? format(targetGround) : "?",
                     format(this.ctx.groundY + Math.max(0.0D, need - this.ctx.radarHeight * RADAR_HEIGHT_RELIEF)),
                     format(this.ctx.radarHeight), visible, blind, kind, reason, this.kind);
+        }
+
+        /** 盲区判定的累计量（每 10 秒汇总一行，替代逐目标明细）。 */
+        private static final java.util.concurrent.atomic.AtomicLong BLIND_HIDDEN =
+                new java.util.concurrent.atomic.AtomicLong();
+        private static final java.util.concurrent.atomic.AtomicLong BLIND_TOTAL =
+                new java.util.concurrent.atomic.AtomicLong();
+        private static long blindSummaryAt;
+
+        private static void count(boolean blind) {
+            BLIND_TOTAL.incrementAndGet();
+            if (blind) {
+                BLIND_HIDDEN.incrementAndGet();
+            }
+            long now = System.currentTimeMillis();
+            if (blindSummaryAt != 0L && now - blindSummaryAt < 10_000L) {
+                return;
+            }
+            blindSummaryAt = now;
+            long hidden = BLIND_HIDDEN.getAndSet(0L);
+            long total = BLIND_TOTAL.getAndSet(0L);
+            if (total == 0L) {
+                return;
+            }
+            FireControlCompat.LOGGER.info("lowalt-blind: summary hidden={} total={} window=10s",
+                    hidden, total);
         }
 
         /**

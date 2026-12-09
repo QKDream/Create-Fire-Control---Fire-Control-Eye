@@ -52,7 +52,7 @@ public final class EcmState {
     public static final int ECM_FRESH_TICKS = 10;
 
     /** 日志限频：两行之间至少隔这么多 tick（1 秒），一行最多。 */
-    private static final int LOG_INTERVAL_TICKS = 20;
+    private static final int LOG_INTERVAL_TICKS = 100;
 
     /** ECM 开关的落盘文件，放在 config 下，跟着客户端走。 */
     private static final String FILE_NAME = "firecontrolcompat-ecm.txt";

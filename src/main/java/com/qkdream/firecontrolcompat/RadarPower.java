@@ -226,7 +226,7 @@ public final class RadarPower {
             }
             long now = level.getGameTime();
             Long last = KIND_LOGGED_AT.get(controller);
-            if (last != null && now - last < 100L) {
+            if (last != null && now - last < 200L) {
                 return;
             }
             KIND_LOGGED_AT.put(controller, now);
@@ -256,7 +256,7 @@ public final class RadarPower {
             }
             long now = level.getGameTime();
             Long last = AIRCRAFT_SKIPPED_AT.get(controller);
-            if (last != null && now - last < 100L) {
+            if (last != null && now - last < 200L) {
                 return;
             }
             AIRCRAFT_SKIPPED_AT.put(controller, now);

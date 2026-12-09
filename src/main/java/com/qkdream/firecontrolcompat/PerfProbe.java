@@ -112,6 +112,18 @@ public final class PerfProbe {
     /** 雷达开关的四路输入读取。 */
     public static final Meter RADAR_POWER_INPUTS = new Meter("radar-power-inputs", Side.SERVER);
 
+    /** ECM 五槽求值（每 {@code EcmInputs.PERIOD} tick 一次，含按键/终端读取）。 */
+    public static final Meter ECM_EVAL = new Meter("ecm-eval", Side.SERVER);
+
+    /** 已关辐射源坐标的组包与广播（含逐台投影）。 */
+    public static final Meter RWR_BROADCAST = new Meter("rwr-broadcast", Side.SERVER);
+
+    /** 一次"操作手按键"判定（三级兜底）。 */
+    public static final Meter ESM_HOLD = new Meter("esm-hold", Side.SERVER);
+
+    /** 雷达开关判据采样（{@code isRadarActive} 里被调用很多次，自带 20 tick 限频）。 */
+    public static final Meter RADAR_TRIGGER = new Meter("radar-trigger", Side.SERVER);
+
     /** APS 的 {@code getEntitiesOfClass} 钩子（本模组加的那一段）。 */
     public static final Meter APS_HOOK = new Meter("aps-hook", Side.SERVER);
 
@@ -145,6 +157,10 @@ public final class PerfProbe {
             RADAR_BLIND,
             RADAR_BLIND_GROUND,
             RADAR_POWER_INPUTS,
+            ECM_EVAL,
+            RWR_BROADCAST,
+            ESM_HOLD,
+            RADAR_TRIGGER,
             APS_HOOK,
             MATH_MIRROR,
             OCCLUSION_CLIP,

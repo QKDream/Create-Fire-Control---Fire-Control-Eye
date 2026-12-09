@@ -346,8 +346,10 @@ public final class DatalinkNetwork {
                 }
                 DISPLAY_SOURCE_AT.put(key, now);
             }
-            FireControlCompat.LOGGER.info("datalink: display-source pos={} freq={} via={}",
+            if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: display-source pos={} freq={} via={}",
                     display.getBlockPos().toShortString(), freq, via);
+                }
         } catch (Throwable ignored) {
             // 一行诊断不值得打断共享
         }
@@ -780,8 +782,10 @@ public final class DatalinkNetwork {
             result.add(merged);
             if (logged < 10) {
                 logged++;
-                FireControlCompat.LOGGER.info("datalink: group body={} parts={} merged={}",
+                if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: group body={} parts={} merged={}",
                         merged.subLevelId(), parts.size(), result.size());
+                }
             }
         }
         return result;
@@ -891,8 +895,10 @@ public final class DatalinkNetwork {
                 return;
             }
             lastShareLogAt = now;
-            FireControlCompat.LOGGER.info("datalink: share freq={} nodes={} sources={} contacts={}",
+            if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: share freq={} nodes={} sources={} contacts={}",
                     frequency, nodes, sources, contacts);
+                }
         } catch (Throwable ignored) {
             // 一行日志不值得打断扫描
         }
@@ -916,7 +922,9 @@ public final class DatalinkNetwork {
                     key.toShortString(), frequency, added, dedup);
             // 差集核对：shared-only = 这台计算机本来没有、只由数据链带来的；local-overlap = 本机
             // 雷达也已经看到、因此被扣掉的。客户端只按 shared-only 画黄框。
-            FireControlCompat.LOGGER.info("datalink: hud shared-only={} local-overlap={}", added, dedup);
+            if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: hud shared-only={} local-overlap={}", added, dedup);
+                }
         } catch (Throwable ignored) {
             // 同上
         }
@@ -1323,8 +1331,10 @@ public final class DatalinkNetwork {
                     }
                     ids.append(id == null || id.id() == null ? "-" : id.id());
                 }
-                FireControlCompat.LOGGER.info("datalink: merge scope=display display={} first={}",
+                if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: merge scope=display display={} first={}",
                         key.toShortString(), ids);
+                }
             }
         } catch (Throwable ignored) {
             // 一行日志不值得打断扫描
@@ -1357,8 +1367,10 @@ public final class DatalinkNetwork {
                         nodes++;
                     }
                 }
-                FireControlCompat.LOGGER.info("datalink: tick nodes={} controllers={}",
+                if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: tick nodes={} controllers={}",
                         nodes, ControllerTracker.loadedControllers().size());
+                }
                 // 三向互联判据（1.80，每 100 tick 一行）：一眼看出"有没有对端 / 有没有频段 /
                 // 有没有接触"，以及这 100 tick 里两条共享路径各送出去几条接触。
                 try {
@@ -1443,9 +1455,11 @@ public final class DatalinkNetwork {
                     continue;
                 }
                 SENT_STATE.put(controller.getBlockPos(), signature);
-                FireControlCompat.LOGGER.info("datalink: hud state={} freq={} shared={} nodes={} controller={}",
+                if (com.qkdream.firecontrolcompat.FireControlCompatDebug.verbose()) {
+                    FireControlCompat.LOGGER.info("datalink: hud state={} freq={} shared={} nodes={} controller={}",
                         state, freq, shared.size(), nodesFor(controller).size(),
                         controller.getBlockPos().toShortString());
+                }
                 net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
                         new com.qkdream.firecontrolcompat.network.DatalinkSyncPayload(
                                 state, freq, new ArrayList<>(shared)));

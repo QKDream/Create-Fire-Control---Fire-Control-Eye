@@ -535,6 +535,7 @@ public final class RadarPower {
         KIND_LOGGED_AT.clear();
         RadarPowerTrigger.clear();
         RwrGate.clear();
+        RadarPowerInputs.clearBindOwners();
     }
 
     private static String nameOf(ServerPlayer player) {

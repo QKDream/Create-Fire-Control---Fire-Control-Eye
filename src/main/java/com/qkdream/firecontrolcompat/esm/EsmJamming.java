@@ -54,7 +54,8 @@ public final class EsmJamming {
 
     /** 每个状态的记录：谁、对哪台雷达、什么时候结束。 */
     private record Deception(UUID owner, BlockPos victim, long until, long cooldownUntil,
-            Vec3 centre, Vec3 velocity, long seed) {
+            Vec3 centre, Vec3 velocity, long seed, UUID targetId, net.minecraft.world.phys.AABB bounds,
+            java.util.Set<UUID> memberIds, boolean missile) {
     }
 
     /** 按受害者（被打扰的雷达）索引的进行中欺骗。 */
@@ -73,22 +74,8 @@ public final class EsmJamming {
     /** 按受害者索引的进行中压制。 */
     private static final Map<BlockPos, Suppress> SUPPRESSING = new ConcurrentHashMap<>();
 
-    /** 假弹药：接触 + 出生 tick + 寿命。 */
-    private record FakeMissile(StabilizerControllerBlockEntity.RadarContact contact, long born,
-            long lifetime) {
-    }
-
-    /** 每台雷达当前在场的假弹药。 */
-    private static final Map<BlockPos, List<FakeMissile>> MISSILES = new ConcurrentHashMap<>();
-
     /** 压制持续 tick（60 s），无冷却。 */
     public static final int SUPPRESS_TICKS = 1200;
-
-    /** 假弹药上限。 */
-    public static final int MAX_FAKE_MISSILES = 24;
-
-    /** 每 20 tick 生成 1~2 条。 */
-    private static final int SPAWN_INTERVAL = 20;
 
     /** 当前干扰模式，给 HUD 与日志用：{@code idle|deceive|suppress|barrage}。 */
     public static String mode(Level level) {
@@ -222,23 +209,38 @@ public final class EsmJamming {
                     owner, player.blockPosition().toShortString());
             return false;
         }
-        Vec3 centre = player.position();
-        Vec3 velocity = player.getDeltaMovement();
+        Vec3 fallbackCentre = player.position();
+        Vec3 fallbackVelocity = player.getDeltaMovement();
         long seed = (long) player.getX() * 341873128712L + (long) player.getZ() * 132897987541L;
-        StabilizerControllerBlockEntity operatorController = operator;
+        java.util.Set<String> mine = com.qkdream.firecontrolcompat.IffRadar.ownChannelsOf(player);
         int count = 0;
         for (StabilizerControllerBlockEntity victim : victims) {
+            // 只欺骗敌方雷达：友军/未知一律跳过（未知按"不欺骗"保守处理）。
+            String iff = deceptionIff(mine, victim);
+            if (!"enemy".equals(iff)) {
+                FireControlCompat.LOGGER.info("esm: deceive skip victim={} reason={}",
+                        victim.getBlockPos().toShortString(), iff);
+                continue;
+            }
+            StabilizerControllerBlockEntity.RadarContact target = nearestContact(victim, player);
+            if (target == null) {
+                FireControlCompat.LOGGER.info("esm: deceive skip victim={} reason=no-contact",
+                        victim.getBlockPos().toShortString());
+                continue;
+            }
+            Vec3 centre = target.center() == null ? fallbackCentre : target.center();
+            Vec3 velocity = target.velocity() == null ? fallbackVelocity : target.velocity();
             Deception deception = new Deception(owner, victim.getBlockPos().immutable(),
                     now + DECEIVE_TICKS, now + DECEIVE_TICKS + COOLDOWN_TICKS,
-                    centre, velocity, seed);
+                    centre, velocity, seed, target.subLevelId(), target.bounds(),
+                    target.memberIds(), target.missile());
             ACTIVE.put(deception.victim(), deception);
             count++;
             FireControlCompat.LOGGER.info(
-                    "esm: deceive on until={} cd-until={} fakes={} victim={} visible={}",
-                    deception.until(), deception.cooldownUntil(), FAKE_COUNT,
+                    "esm: deceive victim={} iff=enemy hide={} fakes={} spread={} ticks={}",
                     deception.victim().toShortString(),
-                    operatorController != null && operatorController.getBlockPos()
-                            .equals(deception.victim()));
+                    deception.targetId() == null ? "none" : deception.targetId(),
+                    FAKE_COUNT, (int) SPREAD, DECEIVE_TICKS);
         }
         if (count == 0) {
             FireControlCompat.LOGGER.info("esm: block reason=no-threat player={}", owner);
@@ -306,7 +308,6 @@ public final class EsmJamming {
         Suppress suppress = new Suppress(player.getUUID(), chosenPos.immutable(),
                 now + SUPPRESS_TICKS, chosenPos.asLong() * 7717L);
         SUPPRESSING.put(suppress.victim(), suppress);
-        MISSILES.remove(suppress.victim());
         FireControlCompat.LOGGER.info("esm: suppress on until={} target={} fakes=0",
                 suppress.until(), suppress.victim().toShortString());
         return true;
@@ -437,102 +438,118 @@ public final class EsmJamming {
         return distance >= 0.0D && distance <= ECM_HIT_RADIUS;
     }
 
-    /** 假弹药：按节奏生成、过期清掉、上限截断。 */
-    private static List<StabilizerControllerBlockEntity.RadarContact> suppressFakes(Level level,
-            BlockPos victim, long seed) {
-        long now = level.getGameTime();
-        List<FakeMissile> missiles = MISSILES.computeIfAbsent(victim, key -> new ArrayList<>());
-        missiles.removeIf(missile -> missile == null || now - missile.born() > missile.lifetime());
-        long lastBorn = missiles.isEmpty() ? Long.MIN_VALUE : missiles.get(missiles.size() - 1).born();
-        boolean due = lastBorn == Long.MIN_VALUE || now - lastBorn >= SPAWN_INTERVAL;
-        if (due && missiles.size() < MAX_FAKE_MISSILES) {
-            java.util.Random random = new java.util.Random(seed + now / SPAWN_INTERVAL);
-            int count = 1 + random.nextInt(2);
-            for (int index = 0; index < count && missiles.size() < MAX_FAKE_MISSILES; index++) {
-                StabilizerControllerBlockEntity.RadarContact contact =
-                        fakeMissile(victim, seed, now, random, index);
-                if (contact != null) {
-                    missiles.add(new FakeMissile(contact, now, 40L + random.nextInt(61)));
+    /**
+     * 把欺骗效果写进这台雷达的接触表：<b>遮蔽真目标 + 补 6 个假目标</b>。
+     *
+     * <p>由 {@code ControllerRadarScanMixin} 在"全部筛选做完、写回接触表之前"调用。假目标复制真目标的
+     * 速度与类型（同一个 bbox 尺寸、同一个 {@code missile} 标记），位置在真目标周围 {@link #SPREAD}
+     * 格内按固定 seed 分布；随 deception 一起到期。</p>
+     */
+    public static void applyDeception(StabilizerControllerBlockEntity controller,
+            java.util.List<StabilizerControllerBlockEntity.RadarContact> contacts) {
+        try {
+            if (controller == null || contacts == null || ACTIVE.isEmpty()) {
+                return;
+            }
+            Deception deception = ACTIVE.get(controller.getBlockPos());
+            if (deception == null) {
+                return;
+            }
+            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            if (deception.until() <= now) {
+                ACTIVE.remove(controller.getBlockPos());
+                FireControlCompat.LOGGER.info("esm: deceive off victim={} reason=expired",
+                        controller.getBlockPos().toShortString());
+                return;
+            }
+            int hidden = 0;
+            java.util.Iterator<StabilizerControllerBlockEntity.RadarContact> iterator =
+                    contacts.iterator();
+            while (iterator.hasNext()) {
+                StabilizerControllerBlockEntity.RadarContact contact = iterator.next();
+                if (contact == null || deception.targetId() == null) {
+                    continue;
+                }
+                if (deception.targetId().equals(contact.subLevelId())) {
+                    iterator.remove();
+                    hidden++;
                 }
             }
-        }
-        List<StabilizerControllerBlockEntity.RadarContact> out = new ArrayList<>(missiles.size());
-        for (FakeMissile missile : missiles) {
-            if (missile != null) {
-                out.add(missile.contact());
+            int added = 0;
+            for (int index = 0; index < FAKE_COUNT; index++) {
+                StabilizerControllerBlockEntity.RadarContact fake = fakeFor(deception, index);
+                if (fake != null) {
+                    contacts.add(fake);
+                    added++;
+                }
             }
+            FireControlCompat.LOGGER.info(
+                    "esm: deceive apply controller={} hide={} hidden={} fakes={} until={}",
+                    controller.getBlockPos().toShortString(),
+                    deception.targetId() == null ? "none" : deception.targetId(), hidden, added,
+                    deception.until());
+        } catch (Throwable failure) {
+            FireControlCompat.LOGGER.info("esm: deceive apply failed: {}", failure.toString());
         }
-        return out;
     }
 
-    /** 一条假弹药：从雷达周围某个方向以 1.5~4.0 格/tick 朝它飞来。 */
-    private static StabilizerControllerBlockEntity.RadarContact fakeMissile(BlockPos victim, long seed,
-            long now, java.util.Random random, int index) {
-        Vec3 centre = Vec3.atCenterOf(victim);
-        double angle = random.nextDouble() * Math.PI * 2.0D;
-        double radius = 180.0D + random.nextDouble() * 120.0D;
-        double speed = 1.5D + random.nextDouble() * 2.5D;
-        Vec3 at = centre.add(Math.cos(angle) * radius, random.nextDouble() * 60.0D + 20.0D,
-                Math.sin(angle) * radius);
-        Vec3 velocity = centre.subtract(at).normalize().scale(speed);
-        UUID id = new UUID(seed + now * 31L + index, 0x4D49535300000000L + index);
-        AABB box = new AABB(at.x - 1.5D, at.y - 1.5D, at.z - 1.5D,
-                at.x + 1.5D, at.y + 1.5D, at.z + 1.5D);
+    /** 一个假目标：位置围绕真目标、速度/类型与真目标一致。 */
+    private static StabilizerControllerBlockEntity.RadarContact fakeFor(Deception deception,
+            int index) {
         try {
-            return new StabilizerControllerBlockEntity.RadarContact(id, at, velocity, box,
-                    java.util.Set.of(id), true);
+            Vec3 centre = deception.centre() == null ? Vec3.ZERO : deception.centre();
+            Vec3 at = centre.add(offsetFor(deception.seed(), index));
+            net.minecraft.world.phys.AABB bounds = deception.bounds() == null
+                    ? new net.minecraft.world.phys.AABB(at.x - 1.5D, at.y - 1.5D, at.z - 1.5D,
+                            at.x + 1.5D, at.y + 1.5D, at.z + 1.5D)
+                    : deception.bounds().move(at.subtract(centre));
+            UUID id = fakeId(deception.seed(), index);
+            return new StabilizerControllerBlockEntity.RadarContact(id, at, deception.velocity(),
+                    bounds, java.util.Set.of(id), deception.missile());
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    /** 把某台雷达该看到的假目标交出去（由雷达扫描的注入点调用）。 */
-    public static List<StabilizerControllerBlockEntity.RadarContact> fakesFor(
-            StabilizerControllerBlockEntity controller) {
+    /** 敌方判定：双方都有 IFF 频道且不共享 ⇒ enemy；任一侧没有频道 ⇒ unknown（保守不欺骗）。 */
+    private static String deceptionIff(java.util.Set<String> mine,
+            StabilizerControllerBlockEntity victim) {
         try {
-            if (controller == null || !(controller.getLevel() instanceof ServerLevel level)) {
-                return List.of();
+            java.util.Set<String> theirs = com.qkdream.firecontrolcompat.IffRadar
+                    .ownChannels(victim.getLevel(), victim);
+            if (mine == null || mine.isEmpty() || theirs == null || theirs.isEmpty()) {
+                return "unknown";
             }
-            if (ACTIVE.isEmpty()) {
-                return List.of();
+            return com.qkdream.firecontrolcompat.IffRadar.shares(theirs, mine) ? "friendly" : "enemy";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    /** 这台雷达接触表里离玩家最近的那一条（= 它看到的"我们"）。 */
+    private static StabilizerControllerBlockEntity.RadarContact nearestContact(
+            StabilizerControllerBlockEntity victim, ServerPlayer player) {
+        try {
+            java.util.List<StabilizerControllerBlockEntity.RadarContact> contacts =
+                    victim.getRadarContacts();
+            if (contacts == null) {
+                return null;
             }
-            Suppress suppress = SUPPRESSING.get(controller.getBlockPos());
-            if (suppress != null && suppress.until() > level.getGameTime()) {
-                return suppressFakes(level, suppress.victim(), suppress.seed());
-            }
-            Deception deception = ACTIVE.get(controller.getBlockPos());
-            if (deception == null) {
-                return List.of();
-            }
-            long now = level.getGameTime();
-            if (deception.until() <= now) {
-                purge(level, now);
-                return List.of();
-            }
-            List<StabilizerControllerBlockEntity.RadarContact> fakes = new ArrayList<>(FAKE_COUNT);
-            int before = controller.getRadarContacts() == null ? 0 : controller.getRadarContacts().size();
-            for (int index = 0; index < FAKE_COUNT; index++) {
-                Vec3 offset = offsetFor(deception.seed(), index);
-                Vec3 at = deception.centre().add(offset);
-                AABB box = new AABB(at.x - 2.0D, at.y - 1.0D, at.z - 2.0D,
-                        at.x + 2.0D, at.y + 2.0D, at.z + 2.0D);
-                UUID id = fakeId(deception.seed(), index);
-                try {
-                    fakes.add(new StabilizerControllerBlockEntity.RadarContact(id, at,
-                            deception.velocity(), box, java.util.Set.of(id), false));
-                } catch (Throwable ignored) {
-                    // 构造器形状变了就整批放弃，不影响真实接触
+            StabilizerControllerBlockEntity.RadarContact best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (StabilizerControllerBlockEntity.RadarContact contact : contacts) {
+                if (contact == null || contact.center() == null) {
+                    continue;
+                }
+                double distance = contact.center().distanceToSqr(player.position());
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = contact;
                 }
             }
-            INJECTED_AT.put(controller.getBlockPos(), now);
-            // 证据 ①：这一轮注入给哪台雷达、注入了几条、目标表前后多大。
-            FireControlCompat.LOGGER.info(
-                    "esm-debug: deceive inject radar={} fakes={} contactsBefore={} tick={}",
-                    controller.getBlockPos().toShortString(), fakes.size(), before, now);
-            return fakes;
-        } catch (Throwable failure) {
-            FireControlCompat.LOGGER.info("esm: fake build failed: {}", failure.toString());
-            return List.of();
+            return best;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -591,43 +608,4 @@ public final class EsmJamming {
         }
     }
 
-    /**
-     * 证据 ②：这台雷达下一次扫描时还看得到假目标吗。
-     *
-     * <p>由 {@code ControllerRadarScanMixin} 在写回之后调用：它按 {@code stillHasFakes} 直接回答
-     * "注入有没有活过一次扫描" —— 这正是"注入了但没生效"最关键的一条。</p>
-     */
-    public static void reportNextScan(StabilizerControllerBlockEntity controller, long now) {
-        try {
-            if (controller == null || ACTIVE.isEmpty()) {
-                return;
-            }
-            Long injected = INJECTED_AT.get(controller.getBlockPos());
-            if (injected == null) {
-                return;
-            }
-            java.util.List<StabilizerControllerBlockEntity.RadarContact> contacts =
-                    controller.getRadarContacts();
-            int total = contacts == null ? 0 : contacts.size();
-            boolean still = false;
-            if (contacts != null) {
-                Deception deception = ACTIVE.get(controller.getBlockPos());
-                for (StabilizerControllerBlockEntity.RadarContact contact : contacts) {
-                    if (contact != null && contact.subLevelId() != null && deception != null
-                            && contact.subLevelId().equals(fakeId(deception.seed(), 0))) {
-                        still = true;
-                        break;
-                    }
-                }
-            }
-            FireControlCompat.LOGGER.info(
-                    "esm-debug: deceive next-scan radar={} contacts={} stillHasFakes={} ticksSinceInject={}",
-                    controller.getBlockPos().toShortString(), total, still, now - injected);
-        } catch (Throwable ignored) {
-            // 一行诊断不值得打断扫描
-        }
-    }
-
-    /** 每台雷达上一次注入的时刻（证据 ② 用）。 */
-    private static final Map<BlockPos, Long> INJECTED_AT = new ConcurrentHashMap<>();
 }

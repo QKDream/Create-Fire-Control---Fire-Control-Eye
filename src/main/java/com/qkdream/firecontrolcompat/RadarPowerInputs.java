@@ -23,63 +23,63 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
- * 用计算机自己那四条输入通道驱动<b>雷达开关</b>。
+ * 鐢ㄨ绠楁満鑷繁閭ｅ洓鏉¤緭鍏ラ€氶亾椹卞姩<b>闆疯揪寮€鍏?/b>銆?
  *
- * <p>逐条照 {@code SonarSelectInputs}：同一张"这台计算机答应什么"的表
- * （{@link RadarPowerBind}）、同样的三条遥控通道读取方式、同样用 Create 的无线红石网络收
- * 频点脉冲，只在"按下去"那一下把动作从 {@code SonarLock.select} 换成
- * {@link RadarPower#toggle(ServerPlayer, StabilizerControllerBlockEntity, String)}。</p>
+ * <p>閫愭潯鐓?{@code SonarSelectInputs}锛氬悓涓€寮?杩欏彴璁＄畻鏈虹瓟搴斾粈涔?鐨勮〃
+ * 锛坽@link RadarPowerBind}锛夈€佸悓鏍风殑涓夋潯閬ユ帶閫氶亾璇诲彇鏂瑰紡銆佸悓鏍风敤 Create 鐨勬棤绾跨孩鐭崇綉缁滄敹
+ * 棰戠偣鑴夊啿锛屽彧鍦?鎸変笅鍘?閭ｄ竴涓嬫妸鍔ㄤ綔浠?{@code SonarLock.select} 鎹㈡垚
+ * {@link RadarPower#toggle(ServerPlayer, StabilizerControllerBlockEntity, String)}銆?/p>
  *
- * <p>四条路各报各的 {@code via=}：{@code wireline-normal} / {@code wireline-advanced} /
- * {@code full-keyboard} / {@code wireless-redstone}。现场判据就是看这一行 —— 绑的是哪条路，
- * 日志里就该出现哪个值。</p>
+ * <p>鍥涙潯璺悇鎶ュ悇鐨?{@code via=}锛歿@code wireline-normal} / {@code wireline-advanced} /
+ * {@code full-keyboard} / {@code wireless-redstone}銆傜幇鍦哄垽鎹氨鏄湅杩欎竴琛?鈥斺€?缁戠殑鏄摢鏉¤矾锛?
+ * 鏃ュ織閲屽氨璇ュ嚭鐜板摢涓€笺€?/p>
  *
- * <p>什么都没绑的计算机每 tick 只看一眼就放过（{@link RadarPowerBind.Input#configured()}），
- * 所以一整个世界都不用这个功能时几乎没有开销。</p>
+ * <p>浠€涔堥兘娌＄粦鐨勮绠楁満姣?tick 鍙湅涓€鐪煎氨鏀捐繃锛坽@link RadarPowerBind.Input#configured()}锛夛紝
+ * 鎵€浠ヤ竴鏁翠釜涓栫晫閮戒笉鐢ㄨ繖涓姛鑳芥椂鍑犱箮娌℃湁寮€閿€銆?/p>
  */
 @EventBusSubscriber(modid = FireControlCompat.MOD_ID)
 public final class RadarPowerInputs {
 
     /**
-     * 两次察看之间隔多少 tick。1：计算机自己就是每 tick 读一次遥控键，控制器上的一次轻点可以
-     * 只有一个 tick 宽，跳过 tick 会漏按（声呐那一份的注释里已经踩过这个坑）。
+     * 涓ゆ瀵熺湅涔嬮棿闅斿灏?tick銆?锛氳绠楁満鑷繁灏辨槸姣?tick 璇讳竴娆￠仴鎺ч敭锛屾帶鍒跺櫒涓婄殑涓€娆¤交鐐瑰彲浠?
+     * 鍙湁涓€涓?tick 瀹斤紝璺宠繃 tick 浼氭紡鎸夛紙澹板憪閭ｄ竴浠界殑娉ㄩ噴閲屽凡缁忚俯杩囪繖涓潙锛夈€?
      *
-     * <p>所以这里不减频，改的是<b>每次察看要做多少事</b>：绑定表按版本号缓存
-     * （{@link #BINDING_CACHE_TICKS}）、只读真的绑了键的通道、一条都没绑的计算机连
-     * {@code SESSIONS} 都不进。</p>
+     * <p>鎵€浠ヨ繖閲屼笉鍑忛锛屾敼鐨勬槸<b>姣忔瀵熺湅瑕佸仛澶氬皯浜?/b>锛氱粦瀹氳〃鎸夌増鏈彿缂撳瓨
+     * 锛坽@link #BINDING_CACHE_TICKS}锛夈€佸彧璇荤湡鐨勭粦浜嗛敭鐨勯€氶亾銆佷竴鏉￠兘娌＄粦鐨勮绠楁満杩?
+     * {@code SESSIONS} 閮戒笉杩涖€?/p>
      */
     private static final int PERIOD = 1;
 
     /**
-     * 绑定表最多缓存多少 tick 再重读一次。
+     * 缁戝畾琛ㄦ渶澶氱紦瀛樺灏?tick 鍐嶉噸璇讳竴娆°€?
      *
-     * <p>{@code RadarPowerBind.of} 要走一次 {@code SavedData} 查找 + 计算机身份键，每 tick 每台
-     * 计算机都做，在"一整个世界几十台"时就不是零成本。设置页写绑定时会推一次版本号
-     * （{@link RadarPowerBind#version()}），所以正常情况下改完立刻生效，这个时间只是兜底。</p>
+     * <p>{@code RadarPowerBind.of} 瑕佽蛋涓€娆?{@code SavedData} 鏌ユ壘 + 璁＄畻鏈鸿韩浠介敭锛屾瘡 tick 姣忓彴
+     * 璁＄畻鏈洪兘鍋氾紝鍦?涓€鏁翠釜涓栫晫鍑犲崄鍙?鏃跺氨涓嶆槸闆舵垚鏈€傝缃〉鍐欑粦瀹氭椂浼氭帹涓€娆＄増鏈彿
+     * 锛坽@link RadarPowerBind#version()}锛夛紝鎵€浠ユ甯告儏鍐典笅鏀瑰畬绔嬪埢鐢熸晥锛岃繖涓椂闂村彧鏄厹搴曘€?/p>
      */
     private static final int BINDING_CACHE_TICKS = 20;
 
-    /** 日志里的来源名，正好是验收点名的那四个值。 */
+    /** 鏃ュ織閲岀殑鏉ユ簮鍚嶏紝姝ｅソ鏄獙鏀剁偣鍚嶇殑閭ｅ洓涓€笺€?*/
     private static final String VIA_WIRELESS = "wireless-redstone";
     private static final String VIA_NORMAL = "wireline-normal";
     private static final String VIA_ADVANCED = "wireline-advanced";
     private static final String VIA_FULL_KEYBOARD = "full-keyboard";
 
     /**
-     * (计算机, 动作) -> 会话。1.80.1 起每条动作各有自己的接收器与按压缓存，所以键是两级的：
-     * 同一台计算机的"雷达开关"和"阻塞干扰"可以绑不同的频点、不同的键，互不干扰。
+     * (璁＄畻鏈? 鍔ㄤ綔) -> 浼氳瘽銆?.80.1 璧锋瘡鏉″姩浣滃悇鏈夎嚜宸辩殑鎺ユ敹鍣ㄤ笌鎸夊帇缂撳瓨锛屾墍浠ラ敭鏄袱绾х殑锛?
+     * 鍚屼竴鍙拌绠楁満鐨?闆疯揪寮€鍏?鍜?闃诲骞叉壈"鍙互缁戜笉鍚岀殑棰戠偣銆佷笉鍚岀殑閿紝浜掍笉骞叉壈銆?
      */
     private static final Map<StabilizerControllerBlockEntity,
             Map<com.qkdream.firecontrolcompat.esm.BindAction, Session>> SESSIONS = new IdentityHashMap<>();
 
-    /** 每个动作都按同一套流程走；4 个 ESM 动作 + 雷达开关。 */
+    /** 姣忎釜鍔ㄤ綔閮芥寜鍚屼竴濂楁祦绋嬭蛋锛? 涓?ESM 鍔ㄤ綔 + 闆疯揪寮€鍏炽€?*/
     private static final com.qkdream.firecontrolcompat.esm.BindAction[] ACTIONS =
             com.qkdream.firecontrolcompat.esm.BindAction.values();
 
-    /** 上一次遍历到的关卡（给 {@code EsmBarrage.sweep} 用，不额外遍历世界）。 */
+    /** 涓婁竴娆￠亶鍘嗗埌鐨勫叧鍗★紙缁?{@code EsmBarrage.sweep} 鐢紝涓嶉澶栭亶鍘嗕笘鐣岋級銆?*/
     private static final java.util.List<Level> LEVELS_HINT = new java.util.ArrayList<>();
 
-    /** 一台计算机答应什么：它的接收器，以及上一次看时三个键各自按下没有。 */
+    /** 涓€鍙拌绠楁満绛斿簲浠€涔堬細瀹冪殑鎺ユ敹鍣紝浠ュ強涓婁竴娆＄湅鏃朵笁涓敭鍚勮嚜鎸変笅娌℃湁銆?*/
     private static final class Session {
 
         private final SonarSelectWireless wireless;
@@ -88,7 +88,7 @@ public final class RadarPowerInputs {
         private boolean normalPressed;
         private boolean advancedPressed;
         private boolean keyboardPressed;
-        /** 上一次读到的绑定，以及它的版本号/时刻 —— 见 {@link #BINDING_CACHE_TICKS}。 */
+        /** 涓婁竴娆¤鍒扮殑缁戝畾锛屼互鍙婂畠鐨勭増鏈彿/鏃跺埢 鈥斺€?瑙?{@link #BINDING_CACHE_TICKS}銆?*/
         private RadarPowerBind.Input input = RadarPowerBind.plain();
         private long inputVersion = -1L;
         private long inputAt;
@@ -115,11 +115,11 @@ public final class RadarPowerInputs {
 
     private static void tick() {
 
-        // 绑定归属（每 60 秒一次）：每个动作的绑定到底挂在哪些控制器上。
+        // 缁戝畾褰掑睘锛堟瘡 60 绉掍竴娆★級锛氭瘡涓姩浣滅殑缁戝畾鍒板簳鎸傚湪鍝簺鎺у埗鍣ㄤ笂銆?
         try {
             logBindMap();
         } catch (Throwable ignored) {
-            // 一行判据不影响求值
+            // 涓€琛屽垽鎹笉褰卞搷姹傚€?
         }
         for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
             try {
@@ -133,7 +133,7 @@ public final class RadarPowerInputs {
             Map.Entry<StabilizerControllerBlockEntity,
                     Map<com.qkdream.firecontrolcompat.esm.BindAction, Session>> entry = iterator.next();
             if (!alive(entry.getKey())) {
-                // 成对注销：每个动作的接收器都要从网络里摘掉。
+                // 鎴愬娉ㄩ攢锛氭瘡涓姩浣滅殑鎺ユ敹鍣ㄩ兘瑕佷粠缃戠粶閲屾憳鎺夈€?
                 for (Session session : entry.getValue().values()) {
                     unregister(entry.getKey(), session);
                 }
@@ -150,10 +150,10 @@ public final class RadarPowerInputs {
         if (level.isClientSide) {
             return;
         }
-        // 判据（每台 100 tick 一行）：这台被判成哪一类、用的是上游哪个字段。
+        // 鍒ゆ嵁锛堟瘡鍙?100 tick 涓€琛岋級锛氳繖鍙拌鍒ゆ垚鍝竴绫汇€佺敤鐨勬槸涓婃父鍝釜瀛楁銆?
         com.qkdream.firecontrolcompat.RadarPower.logKind(controller);
-        // 机载雷达：开关完全交给火控学本体，本模组一条输入都不读、一个字节都不写。
-        // 这就是"绑定后变成开关 RWR"那一段的删除点。
+        // 鏈鸿浇闆疯揪锛氬紑鍏冲畬鍏ㄤ氦缁欑伀鎺у鏈綋锛屾湰妯＄粍涓€鏉¤緭鍏ラ兘涓嶈銆佷竴涓瓧鑺傞兘涓嶅啓銆?
+        // 杩欏氨鏄?缁戝畾鍚庡彉鎴愬紑鍏?RWR"閭ｄ竴娈电殑鍒犻櫎鐐广€?
         if (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)) {
             com.qkdream.firecontrolcompat.RadarPower.skipAircraft(controller);
             return;
@@ -168,12 +168,12 @@ public final class RadarPowerInputs {
                 LEVELS_HINT.clear();
                 LEVELS_HINT.add(level);
             }
-            // 固定的 5 个动作，逐条走一遍；一条都没绑的动作在这里只花一次 configured() 判断。
+            // 鍥哄畾鐨?5 涓姩浣滐紝閫愭潯璧颁竴閬嶏紱涓€鏉￠兘娌＄粦鐨勫姩浣滃湪杩欓噷鍙姳涓€娆?configured() 鍒ゆ柇銆?
             for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
                 try {
                     tickAction(controller, level, sessions, action, now, version);
                 } catch (Throwable ignored) {
-                    // 一条动作失败不该让其它动作停摆
+                    // 涓€鏉″姩浣滃け璐ヤ笉璇ヨ鍏跺畠鍔ㄤ綔鍋滄憜
                 }
             }
         } finally {
@@ -182,50 +182,49 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 绑定归属判据（每 60 秒一次）：{@code esm: act bind-map action=<…> controllers=[<pos>,…]}。
+     * 缁戝畾褰掑睘鍒ゆ嵁锛堟瘡 60 绉掍竴娆★級锛歿@code esm: act bind-map action=<鈥? controllers=[<pos>,鈥}銆?
      *
-     * <p>它回答"这个动作的绑定到底挂在哪几台控制器上"—— 现场 `act channel` 打在一台没绑定的机器上
-     * （-1298）就是因为缺这一行。绑定来源与 probe/channel 完全相同：都是
-     * {@link RadarPowerBind#of(Level, StabilizerControllerBlockEntity, BindAction)}。</p>
+     * <p><b>涓嶅啀鑷繁璇昏〃</b>锛氬唴瀹圭敱 {@link #tickAction} 鐢?b>瑙﹀彂鐢ㄧ殑鍚屼竴浠?{@code input}</b> 璁颁笅鏉?
+     * 锛坄RadarPowerBind.of(level, controller, action)`锛屼笌 `act channel`銆佽Е鍙戣鍙栧畬鍏ㄥ悓涓€寮犺〃銆佸悓涓€涓?
+     * key 鐢熸垚鍑芥暟锛夈€備笂涓€鐗堣繖閲岃嚜宸卞啀璇讳竴娆★紝鍑虹幇杩?bind-map 璇?none銆乧hannel 璇?ok"鐨勫垎鍙夈€?/p>
      */
+    private static final Map<com.qkdream.firecontrolcompat.esm.BindAction,
+            java.util.Set<String>> BIND_OWNERS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<com.qkdream.firecontrolcompat.esm.BindAction, String> BIND_MAP_SIG =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<com.qkdream.firecontrolcompat.esm.BindAction, Long> BIND_MAP_AT =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** 鐢?{@code tickAction} 璋冪敤锛氳繖鍙版帶鍒跺櫒涓婅繖涓姩浣滅殑 input 宸查厤缃?鈬?璁拌繘褰掑睘琛ㄣ€?*/
+    private static void recordBinding(StabilizerControllerBlockEntity controller,
+            com.qkdream.firecontrolcompat.esm.BindAction action, RadarPowerBind.Input input) {
+        try {
+            if (controller == null || action == null || input == null || !input.configured()) {
+                return;
+            }
+            BIND_OWNERS.computeIfAbsent(action,
+                    key -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+                    .add(controller.getBlockPos().toShortString());
+        } catch (Throwable ignored) {
+            // 褰掑睘琛ㄥ彧鏄垽鎹?
+        }
+    }
+
     private static void logBindMap() {
-        long now = -1L;
         for (com.qkdream.firecontrolcompat.esm.BindAction action : ACTIONS) {
             try {
-                StringBuilder list = new StringBuilder("[");
-                int count = 0;
-                for (StabilizerControllerBlockEntity controller
-                        : ControllerTracker.loadedControllers()) {
-                    if (controller == null || controller.isRemoved() || controller.getLevel() == null) {
-                        continue;
-                    }
-                    RadarPowerBind.Input input = RadarPowerBind.of(controller.getLevel(), controller,
-                            action);
-                    if (!input.configured()) {
-                        continue;
-                    }
-                    if (count > 0) {
-                        list.append(", ");
-                    }
-                    list.append(controller.getBlockPos().toShortString());
-                    count++;
-                }
-                if (count == 0) {
-                    // 一个都没有也值得知道：这一条直接说明"这个动作没绑在任何控制器上"。
-                    list.append("none");
-                }
-                String text = list.append(']').toString();
-                long gameTick;
+                java.util.Set<String> owners = BIND_OWNERS.get(action);
+                String text = owners == null || owners.isEmpty()
+                        ? "[none]" : "[" + String.join(", ", new java.util.TreeSet<>(owners)) + "]";
+                long gameTick = 1L;
                 try {
-                    gameTick = ControllerTracker.loadedControllers().isEmpty() ? 0L
-                            : ControllerTracker.loadedControllers().get(0).getLevel().getGameTime();
+                    java.util.List<StabilizerControllerBlockEntity> loaded =
+                            ControllerTracker.loadedControllers();
+                    if (!loaded.isEmpty() && loaded.get(0).getLevel() != null) {
+                        gameTick = loaded.get(0).getLevel().getGameTime();
+                    }
                 } catch (Throwable ignored) {
-                    gameTick = 0L;
+                    gameTick = 1L;
                 }
                 Long last = BIND_MAP_AT.get(action);
                 boolean same = text.equals(BIND_MAP_SIG.get(action));
@@ -237,16 +236,19 @@ public final class RadarPowerInputs {
                 FireControlCompat.LOGGER.info("esm: act bind-map action={} controllers={}",
                         action.id(), text);
             } catch (Throwable ignored) {
-                // 一个动作失败不影响其它动作
+                // 涓€涓姩浣滃け璐ヤ笉褰卞搷鍏跺畠鍔ㄤ綔
             }
-        }
-        if (now < 0L) {
-            // now 仅用于占位，避免未使用变量警告
-            now = 0L;
         }
     }
 
-    /** 单台计算机的单个动作：绑定缓存 → 会话 → 频点 → 三通道。 */
+    /** 娓呯┖褰掑睘琛紙鏈嶅姟鍣ㄥ仠姝㈡椂锛夈€?*/
+    static void clearBindOwners() {
+        BIND_OWNERS.clear();
+        BIND_MAP_SIG.clear();
+        BIND_MAP_AT.clear();
+    }
+
+    /** 鍗曞彴璁＄畻鏈虹殑鍗曚釜鍔ㄤ綔锛氱粦瀹氱紦瀛?鈫?浼氳瘽 鈫?棰戠偣 鈫?涓夐€氶亾銆?*/
     private static void tickAction(StabilizerControllerBlockEntity controller, Level level,
             Map<com.qkdream.firecontrolcompat.esm.BindAction, Session> sessions,
             com.qkdream.firecontrolcompat.esm.BindAction action, long now, long version) {
@@ -254,14 +256,16 @@ public final class RadarPowerInputs {
         RadarPowerBind.Input input;
         if (session != null && session.inputVersion == version
                 && now - session.inputAt < BINDING_CACHE_TICKS) {
-            // 绑定没变：一次 SavedData 查找都省掉。
+            // 缁戝畾娌″彉锛氫竴娆?SavedData 鏌ユ壘閮界渷鎺夈€?
             input = session.input;
         } else {
             input = RadarPowerBind.of(level, controller, action);
         }
-        // 通道矩阵（每个动作 60 秒一行，或绑定变化立刻一行）：五个通道各自 ok/missing。
-        // 放在"没绑就 return"之前 —— 一条都没绑时也要能看见"全 missing"。
+        // 閫氶亾鐭╅樀锛堟瘡涓姩浣?60 绉掍竴琛岋紝鎴栫粦瀹氬彉鍖栫珛鍒讳竴琛岋級锛氫簲涓€氶亾鍚勮嚜 ok/missing銆?
+        // 鏀惧湪"娌＄粦灏?return"涔嬪墠 鈥斺€?涓€鏉￠兘娌＄粦鏃朵篃瑕佽兘鐪嬭"鍏?missing"銆?
         logChannelMatrix(controller, level, action, input, now);
+        // 褰掑睘琛ㄤ笌涓婇潰鍚屼竴浠?input锛堣Е鍙戠敤鐨勫氨鏄畠锛夛紝bind-map 鍙槸鎶婅繖浠戒簨瀹炴眹鎬绘墦鍗般€?
+        recordBinding(controller, action, input);
         if (session == null) {
             if (!input.configured()) {
                 return;
@@ -286,11 +290,11 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 把接收器压到操作手绑的那对频点上，绑的东西一变就重挂。
+     * 鎶婃帴鏀跺櫒鍘嬪埌鎿嶄綔鎵嬬粦鐨勯偅瀵归鐐逛笂锛岀粦鐨勪笢瑗夸竴鍙樺氨閲嶆寕銆?
      *
-     * <p>接收器本身是 {@code SonarSelectWireless}：它就是一个 {@code IRedstoneLinkable}，
-     * 频点对和上升沿语义与火控学自己的接收器完全一样，只是回调换成了"拨雷达开关"。
-     * 两条动作各挂各的接收器，所以它们可以绑同一对频点也可以绑不同的，互不影响。</p>
+     * <p>鎺ユ敹鍣ㄦ湰韬槸 {@code SonarSelectWireless}锛氬畠灏辨槸涓€涓?{@code IRedstoneLinkable}锛?
+     * 棰戠偣瀵瑰拰涓婂崌娌胯涔変笌鐏帶瀛﹁嚜宸辩殑鎺ユ敹鍣ㄥ畬鍏ㄤ竴鏍凤紝鍙槸鍥炶皟鎹㈡垚浜?鎷ㄩ浄杈惧紑鍏?銆?
+     * 涓ゆ潯鍔ㄤ綔鍚勬寕鍚勭殑鎺ユ敹鍣紝鎵€浠ュ畠浠彲浠ョ粦鍚屼竴瀵归鐐逛篃鍙互缁戜笉鍚岀殑锛屼簰涓嶅奖鍝嶃€?/p>
      */
     private static void holdFrequency(StabilizerControllerBlockEntity controller, Session session,
             RadarPowerBind.Input input, com.qkdream.firecontrolcompat.esm.BindAction action) {
@@ -313,11 +317,11 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 三条遥控通道各看一遍，按下那一下拨开关。
+     * 涓夋潯閬ユ帶閫氶亾鍚勭湅涓€閬嶏紝鎸変笅閭ｄ竴涓嬫嫧寮€鍏炽€?
      *
-     * <p>只读<b>真的绑了键</b>的通道：一台只绑了无线红石的计算机不该每 tick 去问三个终端，
-     * 而一个键都没绑时这里一次外部调用都不发。这是"每 tick 全量遍历"最便宜也最安全的收法 ——
-     * 采样率不变（轻点不会漏），少掉的全是没用的查询。</p>
+     * <p>鍙<b>鐪熺殑缁戜簡閿?/b>鐨勯€氶亾锛氫竴鍙板彧缁戜簡鏃犵嚎绾㈢煶鐨勮绠楁満涓嶈姣?tick 鍘婚棶涓変釜缁堢锛?
+     * 鑰屼竴涓敭閮芥病缁戞椂杩欓噷涓€娆″閮ㄨ皟鐢ㄩ兘涓嶅彂銆傝繖鏄?姣?tick 鍏ㄩ噺閬嶅巻"鏈€渚垮疁涔熸渶瀹夊叏鐨勬敹娉?鈥斺€?
+     * 閲囨牱鐜囦笉鍙橈紙杞荤偣涓嶄細婕忥級锛屽皯鎺夌殑鍏ㄦ槸娌＄敤鐨勬煡璇€?/p>
      */
     private static void watch(StabilizerControllerBlockEntity controller, Session session,
             RadarPowerBind.Input input, com.qkdream.firecontrolcompat.esm.BindAction action) {
@@ -338,8 +342,8 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 那个键现在按着没有，读法和计算机自己的动作一样：这一类遥控器要有一个"立着的"终端，
-     * 键要么由那个终端报上来，要么由开着它的客户端说按下。
+     * 閭ｄ釜閿幇鍦ㄦ寜鐫€娌℃湁锛岃娉曞拰璁＄畻鏈鸿嚜宸辩殑鍔ㄤ綔涓€鏍凤細杩欎竴绫婚仴鎺у櫒瑕佹湁涓€涓?绔嬬潃鐨?缁堢锛?
+     * 閿涔堢敱閭ｄ釜缁堢鎶ヤ笂鏉ワ紝瑕佷箞鐢卞紑鐫€瀹冪殑瀹㈡埛绔鎸変笅銆?
      */
     private static boolean watch(
             StabilizerControllerBlockEntity controller,
@@ -352,7 +356,7 @@ public final class RadarPowerInputs {
         String matchVia = null;
         boolean pressed = false;
         if (level != null && key != null && !key.isEmpty()) {
-            // ① 操作手真的按着这个键（客户端每 tick 报上来的两套名字）。不依赖遥控会话。
+            // 鈶?鎿嶄綔鎵嬬湡鐨勬寜鐫€杩欎釜閿紙瀹㈡埛绔瘡 tick 鎶ヤ笂鏉ョ殑涓ゅ鍚嶅瓧锛夈€備笉渚濊禆閬ユ帶浼氳瘽銆?
             try {
                 matchVia = com.qkdream.firecontrolcompat.esm.EsmHoldState
                         .pressedViaOperator(controller, type, key);
@@ -360,7 +364,7 @@ public final class RadarPowerInputs {
                 matchVia = null;
             }
             pressed = matchVia != null;
-            // ② 上游那两条老路：终端信号 / 遥控会话里的客户端按压。
+            // 鈶?涓婃父閭ｄ袱鏉¤€佽矾锛氱粓绔俊鍙?/ 閬ユ帶浼氳瘽閲岀殑瀹㈡埛绔寜鍘嬨€?
             if (!pressed && DriveByWireCompat.isAvailable()) {
                 try {
                     BindingRef hub = controller.getBinding(RemoteTerminalDetector.slotFor(type));
@@ -378,7 +382,7 @@ public final class RadarPowerInputs {
             probe(controller, type, key, pressed, matchVia, action);
         }
         if (action != null && action.level()) {
-            // 电平动作：按住即开、松手即关（不是上升沿）。
+            // 鐢靛钩鍔ㄤ綔锛氭寜浣忓嵆寮€銆佹澗鎵嬪嵆鍏筹紙涓嶆槸涓婂崌娌匡級銆?
             if (pressed) {
                 com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, type), via);
             } else if (wasPressed) {
@@ -391,10 +395,10 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 判据（20 tick 一行/每类）：{@code esm: act probe action=… type=… boundKey=… pressedKeys=[…] matched=…}。
+     * 鍒ゆ嵁锛?0 tick 涓€琛?姣忕被锛夛細{@code esm: act probe action=鈥?type=鈥?boundKey=鈥?pressedKeys=[鈥 matched=鈥銆?
      *
-     * <p>把"槽里存的键名"与"客户端报上来的键名"摆在同一行 —— 全键盘那一槽存的是 {@code key_82}
-     * 这种原始键码名，而线控普通存的是 {@code keyUp} 这种键位名，两者不可能相等，这一行一眼看出。</p>
+     * <p>鎶?妲介噷瀛樼殑閿悕"涓?瀹㈡埛绔姤涓婃潵鐨勯敭鍚?鎽嗗湪鍚屼竴琛?鈥斺€?鍏ㄩ敭鐩橀偅涓€妲藉瓨鐨勬槸 {@code key_82}
+     * 杩欑鍘熷閿爜鍚嶏紝鑰岀嚎鎺ф櫘閫氬瓨鐨勬槸 {@code keyUp} 杩欑閿綅鍚嶏紝涓よ€呬笉鍙兘鐩哥瓑锛岃繖涓€琛屼竴鐪肩湅鍑恒€?/p>
      */
     private static final Map<Object, Long> PROBE_AT = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -408,19 +412,19 @@ public final class RadarPowerInputs {
             long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
             Object id = controller.getBlockPos().asLong() + ":" + type + ":" + action.id();
             Long last = PROBE_AT.get(id);
-            // 60 tick 一行/每类：探针只用于确认"两套键名是否相等"，别把它变成新的日志源。
+            // 60 tick 涓€琛?姣忕被锛氭帰閽堝彧鐢ㄤ簬纭"涓ゅ閿悕鏄惁鐩哥瓑"锛屽埆鎶婂畠鍙樻垚鏂扮殑鏃ュ織婧愩€?
             if (last != null && now - last < 60L) {
                 return;
             }
             PROBE_AT.put(id, now);
-            // 先回答"操作手是谁、三级各返回什么"（不需要按键）—— 这一行与 lookup 行必须能对上。
+            // 鍏堝洖绛?鎿嶄綔鎵嬫槸璋併€佷笁绾у悇杩斿洖浠€涔?锛堜笉闇€瑕佹寜閿級鈥斺€?杩欎竴琛屼笌 lookup 琛屽繀椤昏兘瀵逛笂銆?
             com.qkdream.firecontrolcompat.esm.EsmHoldState.OwnerTrace trace =
                     com.qkdream.firecontrolcompat.esm.EsmHoldState.traceOwner(controller, type);
             FireControlCompat.LOGGER.info(
                     "esm: owner controller={} type={} session={} seat={} near={} chosen={}",
                     posOf(controller), type, trace.session(), trace.seat(), trace.near(),
                     trace.chosen());
-            // 再看"操作手现在按着什么"与"谁真的按着这个键"（两者可能不是同一个人）。
+            // 鍐嶇湅"鎿嶄綔鎵嬬幇鍦ㄦ寜鐫€浠€涔?涓?璋佺湡鐨勬寜鐫€杩欎釜閿?锛堜袱鑰呭彲鑳戒笉鏄悓涓€涓汉锛夈€?
             com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner operator =
                     com.qkdream.firecontrolcompat.esm.EsmHoldState.owner(controller, type);
             com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot snapshot =
@@ -445,14 +449,14 @@ public final class RadarPowerInputs {
                             : holder.player().getUUID().toString().substring(0, 8),
                     matched, matchVia == null ? "none" : matchVia);
         } catch (Throwable ignored) {
-            // 一行判据不影响触发
+            // 涓€琛屽垽鎹笉褰卞搷瑙﹀彂
         }
     }
 
-    /** 无线红石收到一个脉冲（频点绑定的是哪一个动作，就触发哪一个）。 */
+    /** 鏃犵嚎绾㈢煶鏀跺埌涓€涓剦鍐诧紙棰戠偣缁戝畾鐨勬槸鍝竴涓姩浣滐紝灏辫Е鍙戝摢涓€涓級銆?*/
     private static void onWireless(StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
-        // 上升沿判据：SonarSelectWireless 只在 0→>0 那一下回调，所以这里就是"通电沿"。
+        // 涓婂崌娌垮垽鎹細SonarSelectWireless 鍙湪 0鈫?0 閭ｄ竴涓嬪洖璋冿紝鎵€浠ヨ繖閲屽氨鏄?閫氱數娌?銆?
         probeRedstone(controller, action);
         if (action != null && action.level()) {
             com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, null), VIA_WIRELESS);
@@ -462,10 +466,10 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 红石通道的探针：{@code esm: act probe action=… type=WIRELESS channel=redstone key=… signal=<0|1> edge=1}。
+     * 绾㈢煶閫氶亾鐨勬帰閽堬細{@code esm: act probe action=鈥?type=WIRELESS channel=redstone key=鈥?signal=<0|1> edge=1}銆?
      *
-     * <p>只在上升沿打一行（一次通电一行，不会刷屏）。{@code key} 是这对频点物品的名字，
-     * {@code signal} 是接线端此刻收到的强度。</p>
+     * <p>鍙湪涓婂崌娌挎墦涓€琛岋紙涓€娆￠€氱數涓€琛岋紝涓嶄細鍒峰睆锛夈€倇@code key} 鏄繖瀵归鐐圭墿鍝佺殑鍚嶅瓧锛?
+     * {@code signal} 鏄帴绾跨姝ゅ埢鏀跺埌鐨勫己搴︺€?/p>
      */
     private static void probeRedstone(StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
@@ -487,15 +491,15 @@ public final class RadarPowerInputs {
                     "esm: act probe action={} type=WIRELESS channel=redstone key={} signal={} edge=1",
                     action.id(), key, signal > 0 ? 1 : 0);
         } catch (Throwable ignored) {
-            // 一行判据不影响触发
+            // 涓€琛屽垽鎹笉褰卞搷瑙﹀彂
         }
     }
 
     /**
-     * 输入通道矩阵（每个动作每 60 秒一行，或绑定变化时立刻一行）：
-     * {@code esm: act channel action=… channels=[keyNormal=…, keyAdvanced=…, keyWireless=…, redstoneA=…, redstoneB=…]}。
+     * 杈撳叆閫氶亾鐭╅樀锛堟瘡涓姩浣滄瘡 60 绉掍竴琛岋紝鎴栫粦瀹氬彉鍖栨椂绔嬪埢涓€琛岋級锛?
+     * {@code esm: act channel action=鈥?channels=[keyNormal=鈥? keyAdvanced=鈥? keyWireless=鈥? redstoneA=鈥? redstoneB=鈥}銆?
      *
-     * <p>缺哪条通道一眼可见，不必逐个试。</p>
+     * <p>缂哄摢鏉￠€氶亾涓€鐪煎彲瑙侊紝涓嶅繀閫愪釜璇曘€?/p>
      */
     private static final java.util.Map<Object, Long> MATRIX_AT =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -507,8 +511,8 @@ public final class RadarPowerInputs {
             if (controller == null || action == null || input == null) {
                 return;
             }
-            // 这台控制器上这个动作一条通道都没绑 ⇒ 不打（否则会给"没绑定"的机器打一行全 missing，
-            // 现场就是被 -1298 那台误导的）。真有绑定的会在 bind-map 里列出来。
+            // 杩欏彴鎺у埗鍣ㄤ笂杩欎釜鍔ㄤ綔涓€鏉￠€氶亾閮芥病缁?鈬?涓嶆墦锛堝惁鍒欎細缁?娌＄粦瀹?鐨勬満鍣ㄦ墦涓€琛屽叏 missing锛?
+            // 鐜板満灏辨槸琚?-1298 閭ｅ彴璇鐨勶級銆傜湡鏈夌粦瀹氱殑浼氬湪 bind-map 閲屽垪鍑烘潵銆?
             if (!input.configured()) {
                 return;
             }
@@ -532,23 +536,23 @@ public final class RadarPowerInputs {
                     state(RadarPowerBind.describe(input.first())),
                     state(RadarPowerBind.describe(input.second())));
         } catch (Throwable ignored) {
-            // 一行判据不影响触发
+            // 涓€琛屽垽鎹笉褰卞搷瑙﹀彂
         }
     }
 
     private static final java.util.Map<Object, String> MATRIX_SIG =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** 通道是"有"还是"没有"（{@code -} 是空值约定）。 */
+    /** 閫氶亾鏄?鏈?杩樻槸"娌℃湁"锛坽@code -} 鏄┖鍊肩害瀹氾級銆?*/
     private static String state(String value) {
         return value == null || value.isBlank() || "-".equals(value) ? "missing" : "ok";
     }
 
     /**
-     * 一次边沿触发：先算人（驱动这台计算机的人，没就退回坐席上的人），再按动作分发。
+     * 涓€娆¤竟娌胯Е鍙戯細鍏堢畻浜猴紙椹卞姩杩欏彴璁＄畻鏈虹殑浜猴紝娌″氨閫€鍥炲潗甯笂鐨勪汉锛夛紝鍐嶆寜鍔ㄤ綔鍒嗗彂銆?
      *
-     * <p>{@code RADAR_POWER} 走的还是 {@link RadarPower#toggle}，所以雷达开关的行为与 1.80 一致；
-     * 另外四条 ESM 动作分别落到 {@code EsmJamming} / {@code EsmBarrage}。</p>
+     * <p>{@code RADAR_POWER} 璧扮殑杩樻槸 {@link RadarPower#toggle}锛屾墍浠ラ浄杈惧紑鍏崇殑琛屼负涓?1.80 涓€鑷达紱
+     * 鍙﹀鍥涙潯 ESM 鍔ㄤ綔鍒嗗埆钀藉埌 {@code EsmJamming} / {@code EsmBarrage}銆?/p>
      */
     private static void trigger(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String via,
@@ -557,8 +561,8 @@ public final class RadarPowerInputs {
             ServerPlayer operator = operatorOf(controller, type);
             com.qkdream.firecontrolcompat.esm.BindAction wanted = action == null
                     ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action;
-            // 方向倒过来：先在按键记录里认人（客户端报了 UUID，不必靠距离猜），再按这个人找他
-            // 正在操作的那台控制器。只有红石通道（没有"谁按的"）才退回"控制器 → 找人"。
+            // 鏂瑰悜鍊掕繃鏉ワ細鍏堝湪鎸夐敭璁板綍閲岃浜猴紙瀹㈡埛绔姤浜?UUID锛屼笉蹇呴潬璺濈鐚滐級锛屽啀鎸夎繖涓汉鎵句粬
+            // 姝ｅ湪鎿嶄綔鐨勯偅鍙版帶鍒跺櫒銆傚彧鏈夌孩鐭抽€氶亾锛堟病鏈?璋佹寜鐨?锛夋墠閫€鍥?鎺у埗鍣?鈫?鎵句汉"銆?
             if (matchVia != null && key != null && !key.isBlank()) {
                 try {
                     java.util.List<ServerPlayer> pressers =
@@ -573,7 +577,7 @@ public final class RadarPowerInputs {
                         }
                     }
                 } catch (Throwable ignored) {
-                    // 认不出来就用原来的操作手
+                    // 璁や笉鍑烘潵灏辩敤鍘熸潵鐨勬搷浣滄墜
                 }
             }
             OwnerRef owner = resolveOwner(operator);
@@ -585,12 +589,12 @@ public final class RadarPowerInputs {
                     owner.via(), posOf(owner.controller()), posOf(controller),
                     owner.controller() == controller);
             FireControlCompat.LOGGER.info("bind: action={} via={}", wanted.id(), via);
-            // 执行链逐步判据：match=true 之后每一步都留一行，异常不再被静默吞掉。
+            // 鎵ц閾鹃€愭鍒ゆ嵁锛歮atch=true 涔嬪悗姣忎竴姝ラ兘鐣欎竴琛岋紝寮傚父涓嶅啀琚潤榛樺悶鎺夈€?
             exec(controller, wanted, "dispatch", true, matchVia == null ? "none" : matchVia);
             switch (wanted) {
                 case RADAR_POWER -> {
-                    // 精确单播：同一个键被多台共用时（shared-key>1）只拨其中唯一一台，
-                    // 其余进 others。挑法见 RadarPowerTrigger（先看谁在操作，再按世界中心最近）。
+                    // 绮剧‘鍗曟挱锛氬悓涓€涓敭琚鍙板叡鐢ㄦ椂锛坰hared-key>1锛夊彧鎷ㄥ叾涓敮涓€涓€鍙帮紝
+                    // 鍏朵綑杩?others銆傛寫娉曡 RadarPowerTrigger锛堝厛鐪嬭皝鍦ㄦ搷浣滐紝鍐嶆寜涓栫晫涓績鏈€杩戯級銆?
                     RadarPowerTrigger.Decision decision =
                             RadarPowerTrigger.decide(controller, type, key);
                     boolean appliedHere = decision.isApplied() && controller != null
@@ -611,7 +615,7 @@ public final class RadarPowerInputs {
                             "shared-key=" + decision.sharedKey());
                 }
                 case ESM_DECEIVE -> {
-                    // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达/键名来源）。
+                    // 鍒ゆ嵁锛氫负浠€涔堣繖娆″共鎵拌兘/涓嶈兘璧锋晥锛屼竴鐪肩湅鍑哄師鍥狅紙鎿嶄綔鎵?鍚婅埍/闆疯揪/閿悕鏉ユ簮锛夈€?
                     String reason = matchVia == null ? "no-key" : esmReason(controller, operator, true);
                     if (!"no-key".equals(reason) && owner.controller() != null
                             && owner.controller() != controller) {
@@ -637,7 +641,8 @@ public final class RadarPowerInputs {
                     }
                     exec(controller, wanted, "reason", "ok".equals(reason), reason);
                     boolean ok = "ok".equals(reason)
-                            && com.qkdream.firecontrolcompat.esm.EsmBarrage.toggle(operator, via);
+                            && com.qkdream.firecontrolcompat.esm.EsmBarrage
+                                    .toggle(operator, via, controller == null ? null : controller.getBlockPos());
                     exec(controller, wanted, "apply", ok, ok ? "ok" : "denied-by-action");
                     FireControlCompat.LOGGER.info(
                             "esm: act action=barrage type={} key={} controller={} allowed={} "
@@ -650,7 +655,7 @@ public final class RadarPowerInputs {
                 }
             }
         } catch (Throwable failure) {
-            // 执行链异常不再静默：留一行，带上动作、位置与异常类型。
+            // 鎵ц閾惧紓甯镐笉鍐嶉潤榛橈細鐣欎竴琛岋紝甯︿笂鍔ㄤ綔銆佷綅缃笌寮傚父绫诲瀷銆?
             exec(controller, action == null
                     ? com.qkdream.firecontrolcompat.esm.BindAction.RADAR_POWER : action,
                     "exception", false, failure.getClass().getSimpleName());
@@ -658,10 +663,10 @@ public final class RadarPowerInputs {
     }
 
     /**
-     * 执行链逐步判据：{@code esm: act exec action=… controller=… step=<dispatch|reason|apply|exception> result=<bool> reason=<…>}。
+     * 鎵ц閾鹃€愭鍒ゆ嵁锛歿@code esm: act exec action=鈥?controller=鈥?step=<dispatch|reason|apply|exception> result=<bool> reason=<鈥?}銆?
      *
-     * <p>"match=true 之后什么都没有"就是因为之前 switch 里的异常被 {@code catch (Throwable ignored)}
-     * 吞掉了，而 {@code RADAR_POWER} 的成功行又打在 {@code radar-power: trigger} 上。现在每一步都有行。</p>
+     * <p>"match=true 涔嬪悗浠€涔堥兘娌℃湁"灏辨槸鍥犱负涔嬪墠 switch 閲岀殑寮傚父琚?{@code catch (Throwable ignored)}
+     * 鍚炴帀浜嗭紝鑰?{@code RADAR_POWER} 鐨勬垚鍔熻鍙堟墦鍦?{@code radar-power: trigger} 涓娿€傜幇鍦ㄦ瘡涓€姝ラ兘鏈夎銆?/p>
      */
     private static void exec(StabilizerControllerBlockEntity controller,
             com.qkdream.firecontrolcompat.esm.BindAction action, String step, boolean result,
@@ -671,17 +676,17 @@ public final class RadarPowerInputs {
                     action == null ? "-" : action.id(), posOf(controller), step, result,
                     reason == null || reason.isBlank() ? "-" : reason);
         } catch (Throwable ignored) {
-            // 一行判据不影响执行
+            // 涓€琛屽垽鎹笉褰卞搷鎵ц
         }
     }
 
     /**
-     * 这一次干扰动作为什么能/不能生效（判据 {@code esm: act … reason=…} 就是它）。
+     * 杩欎竴娆″共鎵板姩浣滀负浠€涔堣兘/涓嶈兘鐢熸晥锛堝垽鎹?{@code esm: act 鈥?reason=鈥 灏辨槸瀹冿級銆?
      *
-     * <p>顺序刻意这样排：没人操作 → 雷达关着 → 没吊舱 → 可以。三个原因互不重叠，玩家按一次
-     * 就能对照日志知道缺哪一样。</p>
+     * <p>椤哄簭鍒绘剰杩欐牱鎺掞細娌′汉鎿嶄綔 鈫?闆疯揪鍏崇潃 鈫?娌″悐鑸?鈫?鍙互銆備笁涓師鍥犱簰涓嶉噸鍙狅紝鐜╁鎸変竴娆?
+     * 灏辫兘瀵圭収鏃ュ織鐭ラ亾缂哄摢涓€鏍枫€?/p>
      *
-     * @param needsJammer 这条动作要不要吊舱（欺骗要，全屏阻塞不要）
+     * @param needsJammer 杩欐潯鍔ㄤ綔瑕佷笉瑕佸悐鑸憋紙娆洪獥瑕侊紝鍏ㄥ睆闃诲涓嶈锛?
      */
     private static String esmReason(StabilizerControllerBlockEntity controller,
             ServerPlayer operator, boolean needsJammer) {
@@ -692,11 +697,11 @@ public final class RadarPowerInputs {
             if (com.qkdream.firecontrolcompat.RadarPower.isOff(controller)
                     || (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)
                             && !controller.isRadarActive())) {
-                // 雷达关着：整条电子战静默（验收第 2 条）。
+                // 闆疯揪鍏崇潃锛氭暣鏉＄數瀛愭垬闈欓粯锛堥獙鏀剁 2 鏉★級銆?
                 return "radar-off";
             }
         } catch (Throwable ignored) {
-            // 读不出来就按"雷达开着"继续判
+            // 璇讳笉鍑烘潵灏辨寜"闆疯揪寮€鐫€"缁х画鍒?
         }
         if (needsJammer) {
             try {
@@ -710,17 +715,17 @@ public final class RadarPowerInputs {
         return "ok";
     }
 
-    /** 日志用的位置串。 */
+    /** 鏃ュ織鐢ㄧ殑浣嶇疆涓层€?*/
     private static String posOf(StabilizerControllerBlockEntity controller) {
         return controller == null ? "-" : controller.getBlockPos().toShortString();
     }
 
     /**
-     * 玩家 → 他正在操作的那台控制器。
+     * 鐜╁ 鈫?浠栨鍦ㄦ搷浣滅殑閭ｅ彴鎺у埗鍣ㄣ€?
      *
-     * <p>顺序照上游：遥控会话（{@link RemoteControlTracker#findInputController}）→ 座席
-     * （{@code ControllerTracker.findForVehicle}，与 {@code SonarLock.operatorOf} 同一判据）→
-     * 他跟前 16 格内最近的一台。</p>
+     * <p>椤哄簭鐓т笂娓革細閬ユ帶浼氳瘽锛坽@link RemoteControlTracker#findInputController}锛夆啋 搴у腑
+     * 锛坽@code ControllerTracker.findForVehicle}锛屼笌 {@code SonarLock.operatorOf} 鍚屼竴鍒ゆ嵁锛夆啋
+     * 浠栬窡鍓?16 鏍煎唴鏈€杩戠殑涓€鍙般€?/p>
      */
     private record OwnerRef(ServerPlayer player, String via, StabilizerControllerBlockEntity controller) {
         static final OwnerRef NONE = new OwnerRef(null, "none", null);
@@ -736,7 +741,7 @@ public final class RadarPowerInputs {
                 return new OwnerRef(player, "session", session);
             }
         } catch (Throwable ignored) {
-            // 试座席
+            // 璇曞骇甯?
         }
         try {
             if (player.getVehicle() != null && player.level() != null) {
@@ -747,13 +752,13 @@ public final class RadarPowerInputs {
                 }
             }
         } catch (Throwable ignored) {
-            // 试最近
+            // 璇曟渶杩?
         }
         StabilizerControllerBlockEntity near = nearestController(player, 16.0D);
         return near == null ? new OwnerRef(player, "none", null) : new OwnerRef(player, "near", near);
     }
 
-    /** 玩家跟前 {@code radius} 格内最近的已加载控制器。 */
+    /** 鐜╁璺熷墠 {@code radius} 鏍煎唴鏈€杩戠殑宸插姞杞芥帶鍒跺櫒銆?*/
     private static StabilizerControllerBlockEntity nearestController(ServerPlayer player,
             double radius) {
         try {
@@ -783,7 +788,7 @@ public final class RadarPowerInputs {
         }
     }
 
-    /** 计算机跟前 {@code radius} 格内最近的玩家（红石通道的操作手兜底）。 */
+    /** 璁＄畻鏈鸿窡鍓?{@code radius} 鏍煎唴鏈€杩戠殑鐜╁锛堢孩鐭抽€氶亾鐨勬搷浣滄墜鍏滃簳锛夈€?*/
     private static ServerPlayer nearestPlayer(StabilizerControllerBlockEntity controller,
             double radius) {        try {
             Level level = controller == null ? null : controller.getLevel();
@@ -811,7 +816,7 @@ public final class RadarPowerInputs {
         }
     }
 
-    /** 按键的人先算：驱动那台计算机的人才是按下去的人；没有就退回坐在它操作席上的人。 */
+    /** 鎸夐敭鐨勪汉鍏堢畻锛氶┍鍔ㄩ偅鍙拌绠楁満鐨勪汉鎵嶆槸鎸変笅鍘荤殑浜猴紱娌℃湁灏遍€€鍥炲潗鍦ㄥ畠鎿嶄綔甯笂鐨勪汉銆?*/
     private static ServerPlayer operatorOf(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type) {
         try {
@@ -823,8 +828,8 @@ public final class RadarPowerInputs {
                 operator = SonarLock.operatorOf(controller);
             }
             if (operator == null && type == null) {
-                // 红石通道没有"谁按的"：退到计算机跟前 16 格内最近的玩家，否则 ESM 动作会因为
-                // 没有操作手而整条被拒（reason=no-operator）。地面雷达开关允许多这一个兜底。
+                // 绾㈢煶閫氶亾娌℃湁"璋佹寜鐨?锛氶€€鍒拌绠楁満璺熷墠 16 鏍煎唴鏈€杩戠殑鐜╁锛屽惁鍒?ESM 鍔ㄤ綔浼氬洜涓?
+                // 娌℃湁鎿嶄綔鎵嬭€屾暣鏉¤鎷掞紙reason=no-operator锛夈€傚湴闈㈤浄杈惧紑鍏冲厑璁稿杩欎竴涓厹搴曘€?
                 operator = nearestPlayer(controller, 16.0D);
             }
             return operator;

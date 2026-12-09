@@ -143,6 +143,11 @@ public abstract class ControllerRadarScanMixin {
             Collection<StabilizerControllerBlockEntity.RadarContact> contacts
     ) {
         StabilizerControllerBlockEntity self = (StabilizerControllerBlockEntity) (Object) this;
+        // 全屏阻塞：2000 格内所有雷达（含友军与自己）都不产生接触 —— 直接交空表。
+        if (EsmBarrage.isSuppressing(self.getLevel(), self.getBlockPos())) {
+            firecontrolcompat$barrageMask(self, contacts == null ? 0 : contacts.size());
+            return List.of();
+        }
         List<StabilizerControllerBlockEntity.RadarContact> out = contacts == null
                 ? new ArrayList<>() : new ArrayList<>(contacts);
         int incoming = out.size();
@@ -160,6 +165,12 @@ public abstract class ControllerRadarScanMixin {
         firecontrolcompat$iffGate(self, out);
         firecontrolcompat$datalinkShare(self, out);
         firecontrolcompat$rememberEmitter(self);
+        // 欺骗干扰：遮蔽真目标 + 补 6 个假目标（只对敌方雷达，EsmJamming 内部已做 IFF 判定）。
+        try {
+            com.qkdream.firecontrolcompat.esm.EsmJamming.applyDeception(self, out);
+        } catch (Throwable failure) {
+            firecontrolcompat$hookFailed("deceive", failure);
+        }
         if (firecontrolcompat$statDue("append", self)) {
             FireControlCompat.LOGGER.info(
                     "append: scope=controller in={} out={} added={} kept-after-filters={}",
@@ -470,6 +481,22 @@ public abstract class ControllerRadarScanMixin {
             }
         } catch (Throwable failure) {
             firecontrolcompat$hookFailed("datalink", failure);
+        }
+    }
+
+    /** 阻塞把这张接触表整个清空的判据（每台雷达 40 tick 一行）。 */
+    @Unique
+    private static void firecontrolcompat$barrageMask(
+            StabilizerControllerBlockEntity self, int incoming) {
+        try {
+            if (!firecontrolcompat$statDue("barrage", self)) {
+                return;
+            }
+            FireControlCompat.LOGGER.info(
+                    "esm: barrage mask controller={} incoming={} out=0",
+                    self.getBlockPos().toShortString(), incoming);
+        } catch (Throwable ignored) {
+            // 判据失败不影响屏蔽
         }
     }
 

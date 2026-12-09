@@ -100,6 +100,10 @@ public final class RadarPowerTrigger {
                 // 雷达开关一个键都没绑：这条判据对这台计算机没有意义。
                 return;
             }
+            if (RadarPower.isAircraftRadar(controller)) {
+                // 机载雷达不归本模组的开关管：不报 trigger 判据，免得看起来像"我们的键在管它"。
+                return;
+            }
             long now = level.getGameTime();
             Long last = LAST_OBSERVED.get(controller);
             if (last != null && now - last < THROTTLE_TICKS) {

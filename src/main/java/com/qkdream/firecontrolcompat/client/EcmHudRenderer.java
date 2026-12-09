@@ -70,16 +70,19 @@ public final class EcmHudRenderer {
      * 状态行改成<b>固定屏幕位置</b>：与 {@code RADAR OFF}、数据链状态行同一区域，各占一行。</p>
      */
     public static void drawCentred(GuiGraphics graphics, Minecraft minecraft) {
-        // 1.80：没有绑定干扰吊舱时，ECM 状态行**完全不画**（不是画成关闭）。
-        // 判据（100 tick 一行）说明可见性与原因。
+        // 1.80 第三轮：可见性只看"有没有绑吊舱"，不看 ECM 此刻是开还是关。
+        // 之前把 "idle" 也当成"没绑"，于是吊舱绑好、但没在干扰时整行消失 —— 玩家说的
+        // "没法持续显示"就是这一条。开/关两种文字都由 drawStatus 写，所以一行一直在。
         try {
             String mode = ClientEsmState.mode();
-            boolean bound = mode != null && !"nojammer".equals(mode) && !"idle".equals(mode);
+            boolean bound = mode != null && !"nojammer".equals(mode);
+            boolean on = EcmState.enabled();
             if (minecraft != null && minecraft.level != null
                     && minecraft.level.getGameTime() % 100L == 0L) {
                 com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
-                        "ecm: hud visible={} reason={} jammer={}", bound,
-                        bound ? "bound" : "no-jammer", mode == null ? "-" : mode);
+                        "ecm: hud visible={} reason={} jammer={} state={}", bound,
+                        bound ? "bound" : "no-jammer", mode == null ? "-" : mode,
+                        on ? "on" : "off");
             }
             if (!bound) {
                 return;

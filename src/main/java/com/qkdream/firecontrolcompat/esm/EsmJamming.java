@@ -166,6 +166,20 @@ public final class EsmJamming {
      * @return {@code true} 表示真的开启了；否则原因已写在日志里
      */
     public static boolean deceive(ServerPlayer player) {
+        return deceive(player, null);
+    }
+
+    /**
+     * 同 {@link #deceive(ServerPlayer)}，但<b>由谁触发就查哪台计算机</b>。
+     *
+     * <p>老签名只能从玩家反查控制器（{@code DatalinkNetwork.operatorController}），玩家坐在一台
+     * 没有被数据链认领的计算机上时永远反查不到 → 一路 {@code reason=no-jammer}。触发链手上本来
+     * 就有那台控制器，直接传进来即可。</p>
+     *
+     * @param from 触发这台动作的计算机；{@code null} 时退回老的反查路径
+     */
+    public static boolean deceive(ServerPlayer player,
+            com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity from) {
         if (player == null || !(player.level() instanceof ServerLevel level)) {
             return false;
         }
@@ -173,7 +187,9 @@ public final class EsmJamming {
         UUID owner = player.getUUID();
         // 硬件前提：这台计算机必须绑定了面包学的电子干扰吊舱。
         com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity operator =
-                com.qkdream.firecontrolcompat.datalink.DatalinkNetwork.operatorController(player);
+                from != null ? from
+                        : com.qkdream.firecontrolcompat.datalink.DatalinkNetwork
+                                .operatorController(player);
         FireControlCompat.LOGGER.info(
                 "esm-debug: deceive enter player={} controller={} bound={} threats={} cooldown={}",
                 owner, operator == null ? "-" : operator.getBlockPos().toShortString(),

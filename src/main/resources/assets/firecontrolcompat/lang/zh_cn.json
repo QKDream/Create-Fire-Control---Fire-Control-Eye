@@ -235,8 +235,8 @@
   "message.firecontrolcompat.radar_no_computer": "附近没有火控计算机",
   "gui.firecontrolcompat.section_esm": "电子战",
   "gui.firecontrolcompat.bind.radar_power": "雷达开关 %s",
-  "gui.firecontrolcompat.bind.esm_deceive": "欺骗干扰 %s",
-  "gui.firecontrolcompat.bind.esm_barrage": "全屏阻塞 %s",
+  "gui.firecontrolcompat.bind.esm_deceive": "欺骗干扰",
+  "gui.firecontrolcompat.bind.esm_barrage": "全屏阻塞",
   "block.firecontrolcompat.esm_jammer_pod": "电子干扰吊舱",
   "gui.firecontrolcompat.pod_slot": "电子干扰吊舱：%s",
   "gui.firecontrolcompat.pod_bind": "吊舱绑定",
@@ -266,10 +266,8 @@
   "message.firecontrolcompat.pod_selected_controller": "已选火控计算机（%s）→ 右键干扰弹舱完成绑定",
   "message.firecontrolcompat.pod_failed": "干扰弹舱绑定失败（距离过远 / 选择已过期）",
   "gui.firecontrolcompat.ecm_bind": "ECM 触发源",
-  "gui.firecontrolcompat.ecm_bind_none": "这台计算机没有可选的终端键",
-  "gui.firecontrolcompat.ecm_clear_slot": "清空该槽",
-  "gui.firecontrolcompat.ecm_slot_wireless": "无线红石",
-  "gui.firecontrolcompat.ecm_slot_remote1": "遥控器 1（普通）",
-  "gui.firecontrolcompat.ecm_slot_remote2": "遥控器 2（高级）",
-  "gui.firecontrolcompat.ecm_slot_remote3": "遥控器 3（全键盘）"
+  "gui.firecontrolcompat.ecm_row_wireless": "ECM 无线红石：%s",
+  "gui.firecontrolcompat.ecm_row_remote1": "ECM 线控普通：%s",
+  "gui.firecontrolcompat.ecm_row_remote2": "ECM 线控高级：%s",
+  "gui.firecontrolcompat.ecm_row_remote3": "ECM 全键盘：%s"
 }

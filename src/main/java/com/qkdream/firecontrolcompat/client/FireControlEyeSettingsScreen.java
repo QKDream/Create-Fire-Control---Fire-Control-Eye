@@ -165,10 +165,25 @@ public class FireControlEyeSettingsScreen extends Screen {
     private int rowEsmSelectA;
     private int rowEsmSelectB;
     private int rowEsmBarrageT;
-    /** 电子干扰吊舱那一行（声呐风格：一行一个值，点一下循环）。 */
+    /** 电子干扰吊舱那一行（声呐风格：一行一个值，只读显示本机绑了哪台吊舱）。 */
     private int rowPodSlot;
-    /** ECM 自己的四槽绑定页入口（一行一个按钮，点了打开 EcmBindScreen）。 */
-    private int rowEcmBind;
+    /**
+     * ECM 触发源那一组：一个小标题 + 四行，每行一个槽（wireless / remote1 / remote2 / remote3）。
+     *
+     * <p>控件与上面几组<b>同款</b>（{@link CompatToggleButton}），交互也和"线控普通/高级/全键盘"
+     * 一样：点一下那一行进入抓键状态，下一个按下的键就是这个槽的值；escape/delete/backspace 清空。
+     * 值来自服务端回显 {@link EcmBindSelectState}，不是本地猜的。</p>
+     */
+    private int sectionEcm;
+    /** 三列行（普通/高级/全键盘）。 */
+    private int rowEcmRemote1;
+    /** 两列行（左：无线红石；右：留空）。 */
+    private int rowEcmWireless;
+    private final CompatToggleButton[] ecmButtons = new CompatToggleButton[4];
+    /** 正在等按键的 ECM 槽（{@code EcmBindSetPayload.SLOT_*}），{@code -1} 表示没有。 */
+    private int ecmCapturingSlot = -1;
+    /** 打开页面时向服务端要过一次四槽回显。 */
+    private boolean ecmRefreshSent;
     private CompatToggleButton podSlotButton;
     private boolean podSlotRefreshSent;
     private int rowEsmBarrageA;
@@ -337,9 +352,14 @@ public class FireControlEyeSettingsScreen extends Screen {
         // 声呐风格的一行：电子干扰吊舱。一个按钮，点一下在 32 格内候选之间循环，ESC/退格清空。
         this.rowPodSlot = y;
         y += this.step;
-        // ECM 自己的一行：四个槽（wireless / remote1 / remote2 / remote3）存在 EcmBind 里，
-        // 与雷达开关那一组完全独立，所以单独一页；这一行只是入口。
-        this.rowEcmBind = y;
+        // ECM 触发源：标题 + 两行，排版与上面「雷达开关」那一组<b>逐像素同构</b>
+        // （A 行三列：普通/高级/全键盘；B 行两列：无线红石 + 空位），控件也用同一套，
+        // 所以看上去只是"又多了一组同样的行"。四个槽存在 EcmBind 里，与雷达开关完全独立。
+        this.sectionEcm = y;
+        y += SECTION_HEIGHT;
+        this.rowEcmRemote1 = y;          // 三列行
+        y += this.step;
+        this.rowEcmWireless = y;         // 两列行（左：无线红石；右侧留空）
         y += this.step;
 
         // The footer starts under the last row's own height, not under the next row's pitch: the
@@ -523,12 +543,35 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.podSlotButton = this.addRenderableWidget(new CompatToggleButton(
                 left, this.cy(this.rowPodSlot), sonarThird * 3 + 12, ROW_HEIGHT,
                 this.compat$podSlotText(),
-                button -> this.compat$cyclePodSlot()));
-        // ECM 四槽入口：点一下向服务端要一次回显，回包带着四槽 + 候选表并把 EcmBindScreen 打开。
-        this.addRenderableWidget(new CompatToggleButton(
-                left, this.cy(this.rowEcmBind), sonarThird * 3 + 12, ROW_HEIGHT,
-                Component.translatable("gui.firecontrolcompat.ecm_bind"),
-                button -> this.compat$openEcmBind()));
+                button -> {
+                    // 只读展示：绑吊舱走扳手手势（右键吊舱），这一行不再改它。
+                }));
+        // ECM 触发源：排版与上面「雷达开关」那一组逐像素同构 ——
+        //   三列行：[线控普通][线控高级][全键盘]（宽度/高度/间距都用同一个 sonarThird/ROW_HEIGHT）
+        //   两列行：[无线红石][留空]（与「无线红石 A/B」同宽同高）
+        // 控件也还是同一套，所以看不出是后加的；交互同样是"点一下再按键"。
+        int ecmLine1 = this.cy(this.rowEcmRemote1);
+        int ecmLine2 = this.cy(this.rowEcmWireless);
+        int[] ecmSlots = {com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE3};
+        for (int index = 0; index < ecmSlots.length; index++) {
+            final int slot = ecmSlots[index];
+            int x = left + (sonarThird + 6) * index;
+            this.ecmButtons[index + 1] = this.addRenderableWidget(new CompatToggleButton(
+                    x, ecmLine1, sonarThird, ROW_HEIGHT,
+                    this.compat$ecmText(slot), button -> this.compat$captureEcmSlot(slot)));
+        }
+        final int wirelessSlot =
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS;
+        this.ecmButtons[0] = this.addRenderableWidget(new CompatToggleButton(
+                left, ecmLine2, sonarHalf, ROW_HEIGHT, this.compat$ecmText(wirelessSlot),
+                button -> this.compat$captureEcmSlot(wirelessSlot)));
+        // 右半边有意留空：与「无线红石 A / 无线红石 B」那两列同一条线，视觉上是同一种成对行。
+        if (!this.ecmRefreshSent && this.controllerPos != null) {
+            this.ecmRefreshSent = true;
+            this.compat$requestEcmSync();
+        }
         if (!this.podSlotRefreshSent && this.controllerPos != null) {
             this.podSlotRefreshSent = true;
             try {
@@ -1069,6 +1112,10 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.compat$section(graphics, left, this.sectionSonar, "gui.firecontrolcompat.section_sonar");
         this.compat$section(graphics, left, this.sectionRadar, "gui.firecontrolcompat.section_radar");
         this.compat$section(graphics, left, this.sectionEsm, "gui.firecontrolcompat.section_esm");
+        // ECM 触发源：自己一个小标题 + 四行（四行本身是控件，在上面的 super.render 里画）。
+        this.compat$section(graphics, left, this.sectionEcm, "gui.firecontrolcompat.ecm_bind");
+        // 四行的字来自服务端回显，回包随时可能到（点一下、或别处改过），所以每帧照缓存重画一次。
+        this.compat$refreshEcmKeys();
 
         // 四条动作各自的小标题（灰字，不占按钮宽度）：文字来自 BindAction 的名字。
         this.compat$section(graphics, left, this.rowEsmDeceiveT,
@@ -1434,22 +1481,137 @@ public class FireControlEyeSettingsScreen extends Screen {
         }
     }
 
-    /**
-     * 打开 ECM 自己的绑定页：只发一个"要回显"的包，页面由服务端回的那一条
-     * {@code EcmBindSyncPayload} 打开（见 {@link EcmBindSelectState#accept}）。
-     *
-     * <p>为什么不本地直接 {@code setScreen}：候选表在服务端（它要读终端信号和火控学的键表），
-     * 本地没有可画的东西；等回包一起把四槽和列表交过来，页面一打开就是真值。</p>
-     */
-    private void compat$openEcmBind() {
+    /** 打开页面时问一次服务端：ECM 的四个槽现在各绑的是什么（只回显，不弹任何页面）。 */
+    private void compat$requestEcmSync() {
+        if (this.controllerPos == null) {
+            return;
+        }
         try {
-            if (this.controllerPos != null) {
-                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EcmBindSetPayload(
-                        this.controllerPos, this.controllerSubLevel,
-                        com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_OPEN, ""));
+            PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EcmBindSetPayload(
+                    this.controllerPos, this.controllerSubLevel,
+                    com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_OPEN, ""));
+        } catch (Throwable ignored) {
+            // 拿不到就显示上一次的样子
+        }
+    }
+
+    /** ECM 四行里的一行：标签 + 当前值（未绑定写"未绑定"，抓键中高亮由 tone 表达）。 */
+    private Component compat$ecmText(int slot) {
+        String value = EcmBindSelectState.value(slot);
+        Component name;
+        if (value == null || value.isEmpty()) {
+            name = Component.translatable("gui.firecontrolcompat.select_none");
+        } else {
+            try {
+                name = ControllerKeyMappingCompat.displayKey(ecmTypeFor(slot), value);
+            } catch (Throwable ignored) {
+                name = Component.literal(value);
             }
+        }
+        return Component.translatable(ecmRowKey(slot), name);
+    }
+
+    /** 槽 → 那一类遥控器（无线红石与全键盘都走 {@code Type.WIRELESS}）。 */
+    private static RemoteControllerCompat.Type ecmTypeFor(int slot) {
+        return switch (slot) {
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1 ->
+                    RemoteControllerCompat.Type.NORMAL;
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2 ->
+                    RemoteControllerCompat.Type.ADVANCED;
+            default -> RemoteControllerCompat.Type.WIRELESS;
+        };
+    }
+
+    /** 槽 → 行标签的 lang 键（都带一个 {@code %s} 给当前值）。 */
+    private static String ecmRowKey(int slot) {
+        return switch (slot) {
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1 ->
+                    "gui.firecontrolcompat.ecm_row_remote1";
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2 ->
+                    "gui.firecontrolcompat.ecm_row_remote2";
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE3 ->
+                    "gui.firecontrolcompat.ecm_row_remote3";
+            default -> "gui.firecontrolcompat.ecm_row_wireless";
+        };
+    }
+
+    /**
+     * 点一下 ECM 的某一行：进入/退出抓键状态。
+     *
+     * <p>与上面三组（声呐 / 雷达开关 / 电子战）完全同一个手势：点一下，然后按下要绑的那个键；
+     * 再点一下同一行取消。抓键时把别的组放开，免得一次按键被两条动作同时吃掉。</p>
+     */
+    private void compat$captureEcmSlot(int slot) {
+        boolean same = this.ecmCapturingSlot == slot;
+        this.ecmCapturingSlot = same ? -1 : slot;
+        if (!same) {
+            this.esmCapturing = null;
+            this.esmCapturingAction = null;
+            this.radarCapturing = null;
+            this.sonarCapturing = null;
+            this.compat$refreshRadarKeys();
+            this.compat$refreshSonarKeys();
+            this.compat$refreshEsmKeys();
+        }
+        this.compat$refreshEcmKeys();
+    }
+
+    /** ECM 那四行在等按键：接下一个键；escape/delete/backspace 清空这一槽。 */
+    private boolean compat$takeEcmKey(int keyCode, int scanCode) {
+        int slot = this.ecmCapturingSlot;
+        this.ecmCapturingSlot = -1;
+        this.compat$refreshEcmKeys();
+        if (slot < 0) {
+            return true;
+        }
+        if (keyCode == 256 || keyCode == 259 || keyCode == 261) {
+            this.compat$sendEcmKey(slot, "");
+            this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
+            return true;
+        }
+        String signal = null;
+        try {
+            signal = ControllerKeyMappingCompat.signalForKeyboardKey(ecmTypeFor(slot), keyCode,
+                    scanCode);
+        } catch (Throwable ignored) {
+            signal = null;
+        }
+        if (signal == null) {
+            this.compat$sonarMessage("message.firecontrolcompat.select_key_unbound");
+            return true;
+        }
+        this.compat$sendEcmKey(slot, signal);
+        this.compat$sonarMessage("message.firecontrolcompat.select_bound");
+        return true;
+    }
+
+    /** 把某个 ECM 槽的值交给服务端（空串 = 清空）。 */
+    private void compat$sendEcmKey(int slot, String signal) {
+        if (this.controllerPos == null) {
+            return;
+        }
+        try {
+            PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.EcmBindSetPayload(
+                    this.controllerPos, this.controllerSubLevel, slot, signal == null ? "" : signal));
         } catch (Throwable ignored) {
             // 一次发包失败不影响界面
+        }
+    }
+
+    /** 照缓存重画 ECM 四行（文字 + 抓键高亮）。 */
+    private void compat$refreshEcmKeys() {
+        int[] slots = {com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE3};
+        for (int index = 0; index < this.ecmButtons.length && index < slots.length; index++) {
+            CompatToggleButton button = this.ecmButtons[index];
+            if (button == null) {
+                continue;
+            }
+            button.setMessage(this.compat$ecmText(slots[index]));
+            button.setTone(this.ecmCapturingSlot == slots[index]
+                    ? CompatToggleButton.Tone.GREEN : CompatToggleButton.Tone.NORMAL);
         }
     }
 
@@ -1795,9 +1957,12 @@ public class FireControlEyeSettingsScreen extends Screen {
         if (this.podSlotButton != null && this.podSlotButton.visible
                 && (keyCode == 256 || keyCode == 259 || keyCode == 261)
                 && this.esmCapturing == null && this.radarCapturing == null
-                && this.sonarCapturing == null) {
+                && this.sonarCapturing == null && this.ecmCapturingSlot < 0) {
             this.compat$clearPodSlot();
             return true;
+        }
+        if (this.ecmCapturingSlot >= 0) {
+            return this.compat$takeEcmKey(keyCode, scanCode);
         }
         if (this.esmCapturing != null) {
             return this.compat$takeEsmKey(keyCode, scanCode);

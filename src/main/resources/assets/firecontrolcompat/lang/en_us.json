@@ -235,8 +235,8 @@
   "message.firecontrolcompat.radar_no_computer": "No fire control computer in reach",
   "gui.firecontrolcompat.section_esm": "Electronic warfare",
   "gui.firecontrolcompat.bind.radar_power": "Radar power %s",
-  "gui.firecontrolcompat.bind.esm_deceive": "Deception %s",
-  "gui.firecontrolcompat.bind.esm_barrage": "Barrage %s",
+  "gui.firecontrolcompat.bind.esm_deceive": "Deception",
+  "gui.firecontrolcompat.bind.esm_barrage": "Full-screen barrage",
   "block.firecontrolcompat.esm_jammer_pod": "ECM jammer pod",
   "gui.firecontrolcompat.pod_slot": "ECM jammer pod: %s",
   "gui.firecontrolcompat.pod_bind": "Pod binding",
@@ -266,10 +266,8 @@
   "message.firecontrolcompat.pod_selected_controller": "Selected fire-control computer (%s) - right-click the jamming pod to bind",
   "message.firecontrolcompat.pod_failed": "Jamming pod binding failed (too far / selection expired)",
   "gui.firecontrolcompat.ecm_bind": "ECM trigger sources",
-  "gui.firecontrolcompat.ecm_bind_none": "This computer has no bindable terminal keys",
-  "gui.firecontrolcompat.ecm_clear_slot": "Clear slot",
-  "gui.firecontrolcompat.ecm_slot_wireless": "Wireless redstone",
-  "gui.firecontrolcompat.ecm_slot_remote1": "Remote 1 (normal)",
-  "gui.firecontrolcompat.ecm_slot_remote2": "Remote 2 (advanced)",
-  "gui.firecontrolcompat.ecm_slot_remote3": "Remote 3 (keyboard)"
+  "gui.firecontrolcompat.ecm_row_wireless": "ECM wireless: %s",
+  "gui.firecontrolcompat.ecm_row_remote1": "ECM remote 1 (normal): %s",
+  "gui.firecontrolcompat.ecm_row_remote2": "ECM remote 2 (advanced): %s",
+  "gui.firecontrolcompat.ecm_row_remote3": "ECM remote 3 (keyboard): %s"
 }

@@ -151,6 +151,24 @@ public final class EcmInputs {
 
     /** 单台计算机：读四槽 → 出状态 → 变了就打判据并同步给操作手。 */
     private static void evaluate(StabilizerControllerBlockEntity controller, Level level, long tick) {
+        // 雷达关着的计算机不参与 ECM：既不读槽、也不让 ECM 生效（玩家要求"关雷达后 ECM 不该被点亮"）。
+        if (radarOff(controller)) {
+            Boolean was = LAST.put(controller, false);
+            if (was != null && was) {
+                // 本来就是开着的：这一次把它按掉，并留一行触发判据说明是谁关的。
+                FireControlCompat.LOGGER.info(
+                        "ecm: trigger source=none key=none state=off target={} gated=radar-off",
+                        controller.getBlockPos().toShortString());
+                EcmSignalPayload.sendTo(controller, false, "none", "", controller.getBlockPos());
+            }
+            if (tick % HEARTBEAT == 0L) {
+                FireControlCompat.LOGGER.info(
+                        "ecm: eval controller={} wireless=off r1=off r2=off r3=off state=off "
+                                + "source=none gated=radar-off",
+                        controller.getBlockPos().toShortString());
+            }
+            return;
+        }
         EcmBind.EcmInput input = EcmBind.of(level, controller);
         boolean available = available();
         // 无线红石那一槽只看终端信号；三条遥控再看"客户端说它按着"。
@@ -174,7 +192,7 @@ public final class EcmInputs {
 
         if (changed || heartbeat) {
             FireControlCompat.LOGGER.info(
-                    "ecm: eval controller={} {} state={} source={} unavailable={}",
+                    "ecm: eval controller={} {} state={} source={} unavailable={} gated=none",
                     controller.getBlockPos().toShortString(), eval.describe(), onOff(state), source,
                     available ? "none" : "all");
         }
@@ -191,6 +209,24 @@ public final class EcmInputs {
     }
 
     /**
+     * 这台计算机的雷达是不是关着（关着 ⇒ ECM 整条短路）。
+     *
+     * <p>两来源：本模组的地面雷达开关（{@link RadarPower#isOff}），以及机载雷达用<b>火控学本体</b>
+     * 的开关关掉的情况（{@code !isRadarActive()}）。本模组自己的开关对机载雷达已经不再生效
+     * （见 {@code RadarPower.isOff}），所以机载那一路完全交给上游判断，互不干扰。</p>
+     */
+    private static boolean radarOff(StabilizerControllerBlockEntity controller) {
+        try {
+            if (com.qkdream.firecontrolcompat.RadarPower.isOff(controller)) {
+                return true;
+            }
+            return controller.isAircraftRadarMode() && !controller.isRadarActive();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * 一条通道现在按着没有。
      *
      * <p>读法与计算机自己的动作一样：这一类遥控器要有一个"立着的"终端，键要么由那个终端报上来，
@@ -201,7 +237,19 @@ public final class EcmInputs {
      */
     private static boolean pressed(Level level, StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String key, boolean withInputTracker) {
-        if (key == null || key.isBlank() || !available()) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        // ① 坐着的那个人真的按着这个键（客户端每 tick 报上来，见 EcmHoldState）。
+        //    这一条不依赖遥控会话，所以"绑了键就能用"。
+        try {
+            if (EsmHoldState.pressedByOperator(controller, type, key)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+            // 读不到就往下走老路
+        }
+        if (!available()) {
             return false;
         }
         try {

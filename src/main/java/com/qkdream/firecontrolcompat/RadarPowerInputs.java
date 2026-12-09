@@ -144,6 +144,12 @@ public final class RadarPowerInputs {
         if (level.isClientSide) {
             return;
         }
+        // 机载雷达：开关完全交给火控学本体，本模组一条输入都不读、一个字节都不写。
+        // 这就是"绑定后变成开关 RWR"那一段的删除点。
+        if (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)) {
+            com.qkdream.firecontrolcompat.RadarPower.skipAircraft(controller);
+            return;
+        }
         long started = PerfProbe.RADAR_POWER_INPUTS.begin();
         try {
             long now = tickOf(level);
@@ -268,15 +274,26 @@ public final class RadarPowerInputs {
             String via,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
         boolean pressed = false;
-        if (level != null && key != null && !key.isEmpty() && DriveByWireCompat.isAvailable()) {
+        if (level != null && key != null && !key.isEmpty()) {
+            // ① 坐着的那个人真的按着这个键（客户端每 tick 报上来）。这一条不依赖遥控会话，
+            //    所以"绑了键就能用"——飞行员/操作手坐在席位上按键也算。
             try {
-                BindingRef hub = controller.getBinding(RemoteTerminalDetector.slotFor(type));
-                if (hub != null && RemoteTerminalDetector.hasTerminal(controller, level, type)) {
-                    pressed = DriveByWireCompat.signal(DriveByWireCompat.signals(level, hub.pos()), key) > 0
-                            || RemoteInputTracker.isPressed(controller, type, key);
-                }
+                pressed = com.qkdream.firecontrolcompat.esm.EsmHoldState
+                        .pressedByOperator(controller, type, key);
             } catch (Throwable ignored) {
                 pressed = false;
+            }
+            // ② 上游那两条老路：终端信号 / 遥控会话里的客户端按压。
+            if (!pressed && DriveByWireCompat.isAvailable()) {
+                try {
+                    BindingRef hub = controller.getBinding(RemoteTerminalDetector.slotFor(type));
+                    if (hub != null && RemoteTerminalDetector.hasTerminal(controller, level, type)) {
+                        pressed = DriveByWireCompat.signal(DriveByWireCompat.signals(level, hub.pos()), key) > 0
+                                || RemoteInputTracker.isPressed(controller, type, key);
+                    }
+                } catch (Throwable ignored) {
+                    pressed = false;
+                }
             }
         }
         if (action != null && action.level()) {
@@ -337,14 +354,70 @@ public final class RadarPowerInputs {
                         RadarPower.toggle(operator, controller, via);
                     }
                 }
-                case ESM_DECEIVE -> com.qkdream.firecontrolcompat.esm.EsmJamming.deceive(operator);
-                case ESM_BARRAGE -> com.qkdream.firecontrolcompat.esm.EsmBarrage
-                        .toggle(operator, via);
+                case ESM_DECEIVE -> {
+                    // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达）。
+                    String reason = esmReason(controller, operator, true);
+                    boolean ok = "ok".equals(reason)
+                            && com.qkdream.firecontrolcompat.esm.EsmJamming
+                                    .deceive(operator, controller);
+                    FireControlCompat.LOGGER.info(
+                            "esm: act action=deceive controller={} allowed={} reason={} via={}",
+                            posOf(controller), ok,
+                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason), via);
+                }
+                case ESM_BARRAGE -> {
+                    String reason = esmReason(controller, operator, false);
+                    boolean ok = "ok".equals(reason)
+                            && com.qkdream.firecontrolcompat.esm.EsmBarrage.toggle(operator, via);
+                    FireControlCompat.LOGGER.info(
+                            "esm: act action=barrage controller={} allowed={} reason={} via={}",
+                            posOf(controller), ok,
+                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason), via);
+                }
                 default -> {
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * 这一次干扰动作为什么能/不能生效（判据 {@code esm: act … reason=…} 就是它）。
+     *
+     * <p>顺序刻意这样排：没人操作 → 雷达关着 → 没吊舱 → 可以。三个原因互不重叠，玩家按一次
+     * 就能对照日志知道缺哪一样。</p>
+     *
+     * @param needsJammer 这条动作要不要吊舱（欺骗要，全屏阻塞不要）
+     */
+    private static String esmReason(StabilizerControllerBlockEntity controller,
+            ServerPlayer operator, boolean needsJammer) {
+        if (operator == null) {
+            return "no-operator";
+        }
+        try {
+            if (com.qkdream.firecontrolcompat.RadarPower.isOff(controller)
+                    || (controller.isAircraftRadarMode() && !controller.isRadarActive())) {
+                // 雷达关着：整条电子战静默（验收第 2 条）。
+                return "radar-off";
+            }
+        } catch (Throwable ignored) {
+            // 读不出来就按"雷达开着"继续判
+        }
+        if (needsJammer) {
+            try {
+                if (!com.qkdream.firecontrolcompat.esm.EsmJammer.bound(controller)) {
+                    return "no-jammer";
+                }
+            } catch (Throwable ignored) {
+                return "no-jammer";
+            }
+        }
+        return "ok";
+    }
+
+    /** 日志用的位置串。 */
+    private static String posOf(StabilizerControllerBlockEntity controller) {
+        return controller == null ? "-" : controller.getBlockPos().toShortString();
     }
 
     /** 按键的人先算：驱动那台计算机的人才是按下去的人；没有就退回坐在它操作席上的人。 */

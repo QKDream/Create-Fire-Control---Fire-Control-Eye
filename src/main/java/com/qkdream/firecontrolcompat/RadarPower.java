@@ -9,6 +9,7 @@ import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEn
 import com.qkdream.firecontrolcompat.network.RadarPowerSyncPayload;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -25,7 +26,10 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
- * 雷达电源：一台火控计算机的雷达可以关掉，关掉以后它就是一部哑巴铁架子。
+ * 雷达电源：一台<b>地面</b>火控计算机的雷达可以关掉，关掉以后它就是一部哑巴铁架子。
+ *
+ * <p><b>机载雷达不在本模组管的范围内</b>：机载雷达的开关是火控学本体的功能，本模组既不写它的
+ * 开关、也不让它和 RWR 耦合（{@link #isOff} 对机载雷达恒为假，{@link #apply} 直接跳过）。</p>
  *
  * <h2>状态存在哪里</h2>
  *
@@ -88,6 +92,17 @@ public final class RadarPower {
     private static long offRefsTick;
     private static Set<BindingRef> offRefs = Set.of();
 
+    /** RWR 判据限频：一台计算机至少隔这么多 tick 才再打一行。 */
+    private static final int RWR_LOG_TICKS = 20;
+
+    /** 每台计算机上一次打 {@code rwr: gated off …} 那行的 tick。 */
+    private static final Map<StabilizerControllerBlockEntity, Long> RWR_GATED_AT =
+            new IdentityHashMap<>();
+
+    /** 每台机载雷达上一次打"本模组不接管你的开关"那行的 tick。 */
+    private static final Map<StabilizerControllerBlockEntity, Long> AIRCRAFT_SKIPPED_AT =
+            new IdentityHashMap<>();
+
     private RadarPower() {
     }
 
@@ -114,6 +129,11 @@ public final class RadarPower {
      *
      * <p>客户端恒为 {@code false}：客户端方块实体上没有 {@code persistentData}，那里的
      * "读不到"必须是"照旧工作"，否则一部开着的雷达会在画面上自己瞎掉。</p>
+     *
+     * <p><b>机载雷达恒为 {@code false}</b>：机载雷达的开关是火控学<b>本体</b>的功能，本模组
+     * 不接管（接管过一次的后果就是"我们的雷达开关变成了开关 RWR"）。所以这一整条链
+     * —— 写开关、RWR 静音、发射源抑制 —— 对机载雷达一概不生效，机载那边怎么开关、RWR 响不响，
+     * 完全由上游自己决定。</p>
      */
     public static boolean isOff(StabilizerControllerBlockEntity controller) {
         if (controller == null) {
@@ -127,7 +147,105 @@ public final class RadarPower {
         } catch (Throwable ignored) {
             return false;
         }
+        if (isAircraftRadar(controller)) {
+            return false;
+        }
         return !isOn(controller);
+    }
+
+    /**
+     * 这是不是一台"机载雷达"计算机。
+     *
+     * <p>{@code isAircraftRadarMode()} 读不到时按"不是"处理：宁可把它当地面机（我们照旧管），
+     * 也不要因为一次异常把地面雷达功能静默关掉。</p>
+     */
+    public static boolean isAircraftRadar(StabilizerControllerBlockEntity controller) {
+        if (controller == null) {
+            return false;
+        }
+        try {
+            return controller.isAircraftRadarMode();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 判据：本模组的地面雷达开关在这台<b>机载雷达</b>上不生效（100 tick 限频）。
+     *
+     * <p>机载雷达的开与关走火控学本体自己的入口，本模组既不写它的开关、也不让它影响 RWR。</p>
+     */
+    public static void skipAircraft(StabilizerControllerBlockEntity controller) {
+        try {
+            if (controller == null) {
+                return;
+            }
+            Level level = controller.getLevel();
+            if (level == null || level.isClientSide) {
+                return;
+            }
+            long now = level.getGameTime();
+            Long last = AIRCRAFT_SKIPPED_AT.get(controller);
+            if (last != null && now - last < 100L) {
+                return;
+            }
+            AIRCRAFT_SKIPPED_AT.put(controller, now);
+            FireControlCompat.LOGGER.info(
+                    "radar power: skip aircraft={} reason=aircraft-radar-uses-upstream-switch",
+                    controller.getBlockPos().toShortString());
+        } catch (Throwable ignored) {
+            // 一行判据不值得打断
+        }
+    }
+
+    /**
+     * 这部计算机的 RWR 该不该因为"雷达关着"而整体静音。
+     *
+     * <p>关掉雷达的含义是这一整套雷达设备停止工作（EMCON）：屏幕暗了、也不再收告警。
+     * {@code isRadarActive()} 对<b>机载雷达</b>故意答"真"（HUD 框架留着），所以告警这条链
+     * 不能只在那个闸门上取答案 —— RWR 的威胁收集是绕开它直接读接触表的，这就是"雷达关了
+     * 告警还在响"的来源。这里给威胁收集一个明确的短路点。</p>
+     *
+     * <p>只读服务器侧：{@link #isOff} 在客户端恒为假，所以这条短路永远不会让客户端自己把
+     * 告警关掉。</p>
+     *
+     * @param receiver 正在收集 RWR 威胁的那台计算机
+     * @return {@code true} 表示这一次收集应当直接返回空表
+     */
+    public static boolean silencesRwr(StabilizerControllerBlockEntity receiver) {
+        if (receiver == null) {
+            return false;
+        }
+        try {
+            Level level = receiver.getLevel();
+            if (level == null || level.isClientSide) {
+                return false;
+            }
+            // 两条来源，互不混淆：
+            //   ① 本模组关掉的地面雷达（isOff）；
+            //   ② 机载雷达被<b>火控学本体</b>关掉（isRadarActive 为假）—— 不是我们拨的。
+            boolean off;
+            try {
+                off = isOff(receiver)
+                        || (isAircraftRadar(receiver) && !receiver.isRadarActive());
+            } catch (Throwable ignored) {
+                return false;
+            }
+            if (!off) {
+                return false;
+            }
+            long now = level.getGameTime();
+            Long last = RWR_GATED_AT.get(receiver);
+            if (last == null || now - last >= RWR_LOG_TICKS) {
+                RWR_GATED_AT.put(receiver, now);
+                FireControlCompat.LOGGER.info("rwr: gated off radar={} reason=radar-off",
+                        receiver.getBlockPos().toShortString());
+            }
+            return true;
+        } catch (Throwable ignored) {
+            // 读不出来就照常收集：宁可多一声告警，也不要无告警地飞。
+            return false;
+        }
     }
 
     /**
@@ -146,6 +264,11 @@ public final class RadarPower {
     public static Boolean apply(
             ServerPlayer by, StabilizerControllerBlockEntity controller, boolean on, String via) {
         if (controller == null) {
+            return null;
+        }
+        // 机载雷达不归本模组管：不写它身上那个键，也不再有任何"我们的开关 = 开关 RWR"的效果。
+        if (isAircraftRadar(controller)) {
+            skipAircraft(controller);
             return null;
         }
         try {
@@ -172,8 +295,7 @@ public final class RadarPower {
     }
 
     /** 没有操作手时，把开/关那一行字给计算机跟前的人（32 格内）。 */
-    private static void announceNear(StabilizerControllerBlockEntity controller, boolean on) {
-        try {
+    private static void announceNear(StabilizerControllerBlockEntity controller, boolean on) {        try {
             Level level = controller.getLevel();
             if (level == null) {
                 return;
@@ -255,12 +377,13 @@ public final class RadarPower {
         Set<BindingRef> refs = new HashSet<>();
         try {
             for (StabilizerControllerBlockEntity controller : ControllerTracker.loadedControllers()) {
-                if (controller == null || controller.isRemoved() || isOn(controller)) {
-                    // 开着的雷达一个绑定都不用记：这张表只回答"关掉的那些"。
+                // 只认本模组真的关掉的地面雷达：isOn 是裸 NBT 读，机载雷达身上可能还留着旧版写进去
+                // 的那个键，用它判断会让"我们的开关"继续影响机载 —— 这里必须走 isOff（机载恒假）。
+                if (controller == null || controller.isRemoved() || !isOff(controller)) {
+                    // 开着的（以及所有机载）雷达一个绑定都不用记：这张表只回答"我们关掉的那些"。
                     continue;
                 }
                 addBinding(refs, controller, BindingSlot.RADAR_BEARING);
-                addBinding(refs, controller, BindingSlot.AIRCRAFT_RADAR);
             }
         } catch (Throwable ignored) {
             // 表建不出来就当没有关掉的雷达：宁可多一部雷达在照射，也不要一部开着的雷达被误杀。
@@ -324,6 +447,8 @@ public final class RadarPower {
     @SubscribeEvent
     public static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
         SENT.clear();
+        RWR_GATED_AT.clear();
+        AIRCRAFT_SKIPPED_AT.clear();
         RadarPowerTrigger.clear();
     }
 

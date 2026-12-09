@@ -198,6 +198,9 @@ public final class FireControlCompat {
         // ECM 触发源的服务端求值结果（S2C：只发给那台计算机的操作者，驱动 HUD 状态位）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmSignalPayload::register);
 
+        // 客户端每 tick 报一次"我现在按着哪些信号键"（C2S）：坐着按键也能触发 ECM / 干扰。
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EcmHoldPayload::register);
+
         // 电子干扰吊舱那一行（C2S 循环/清空 + S2C 回显）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotPayload::register);
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.PodSlotRequestPayload::register);

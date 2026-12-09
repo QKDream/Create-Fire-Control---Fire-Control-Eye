@@ -144,6 +144,8 @@ public final class RadarPowerInputs {
         if (level.isClientSide) {
             return;
         }
+        // 判据（每台 100 tick 一行）：这台被判成哪一类、用的是上游哪个字段。
+        com.qkdream.firecontrolcompat.RadarPower.logKind(controller);
         // 机载雷达：开关完全交给火控学本体，本模组一条输入都不读、一个字节都不写。
         // 这就是"绑定后变成开关 RWR"那一段的删除点。
         if (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)) {
@@ -396,7 +398,8 @@ public final class RadarPowerInputs {
         }
         try {
             if (com.qkdream.firecontrolcompat.RadarPower.isOff(controller)
-                    || (controller.isAircraftRadarMode() && !controller.isRadarActive())) {
+                    || (com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)
+                            && !controller.isRadarActive())) {
                 // 雷达关着：整条电子战静默（验收第 2 条）。
                 return "radar-off";
             }

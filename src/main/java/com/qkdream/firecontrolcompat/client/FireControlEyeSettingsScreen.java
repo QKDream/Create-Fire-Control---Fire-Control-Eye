@@ -168,18 +168,23 @@ public class FireControlEyeSettingsScreen extends Screen {
     /** 电子干扰吊舱那一行（声呐风格：一行一个值，只读显示本机绑了哪台吊舱）。 */
     private int rowPodSlot;
     /**
-     * ECM 触发源那一组：一个小标题 + 四行，每行一个槽（wireless / remote1 / remote2 / remote3）。
+     * ECM 触发源那一组：一个小标题 + 两行（与上面「雷达开关」那一组逐像素同构）。
      *
-     * <p>控件与上面几组<b>同款</b>（{@link CompatToggleButton}），交互也和"线控普通/高级/全键盘"
-     * 一样：点一下那一行进入抓键状态，下一个按下的键就是这个槽的值；escape/delete/backspace 清空。
-     * 值来自服务端回显 {@link EcmBindSelectState}，不是本地猜的。</p>
+     * <pre>
+     * [ECM 线控普通][ECM 线控高级][ECM 全键盘]
+     * [ECM 无线红石·A][ECM 无线红石·B]
+     * </pre>
+     *
+     * <p>控件与交互也和"线控普通/高级/全键盘"一样：点一下进入抓键状态，下一个按下的键就是这个槽
+     * 的值；escape/delete/backspace 清空。值来自服务端回显 {@link EcmBindSelectState}。</p>
      */
     private int sectionEcm;
     /** 三列行（普通/高级/全键盘）。 */
     private int rowEcmRemote1;
-    /** 两列行（左：无线红石；右：留空）。 */
+    /** 两列行（A / B）。 */
     private int rowEcmWireless;
-    private final CompatToggleButton[] ecmButtons = new CompatToggleButton[4];
+    /** 顺序与 {@code EcmBindSelectState.SLOTS} 一致：A, B, r1, r2, r3。 */
+    private final CompatToggleButton[] ecmButtons = new CompatToggleButton[5];
     /** 正在等按键的 ECM 槽（{@code EcmBindSetPayload.SLOT_*}），{@code -1} 表示没有。 */
     private int ecmCapturingSlot = -1;
     /** 打开页面时向服务端要过一次四槽回显。 */
@@ -547,8 +552,8 @@ public class FireControlEyeSettingsScreen extends Screen {
                     // 只读展示：绑吊舱走扳手手势（右键吊舱），这一行不再改它。
                 }));
         // ECM 触发源：排版与上面「雷达开关」那一组逐像素同构 ——
-        //   三列行：[线控普通][线控高级][全键盘]（宽度/高度/间距都用同一个 sonarThird/ROW_HEIGHT）
-        //   两列行：[无线红石][留空]（与「无线红石 A/B」同宽同高）
+        //   三列行：[线控普通][线控高级][全键盘]
+        //   两列行：[无线红石·A][无线红石·B]
         // 控件也还是同一套，所以看不出是后加的；交互同样是"点一下再按键"。
         int ecmLine1 = this.cy(this.rowEcmRemote1);
         int ecmLine2 = this.cy(this.rowEcmWireless);
@@ -558,15 +563,23 @@ public class FireControlEyeSettingsScreen extends Screen {
         for (int index = 0; index < ecmSlots.length; index++) {
             final int slot = ecmSlots[index];
             int x = left + (sonarThird + 6) * index;
-            this.ecmButtons[index + 1] = this.addRenderableWidget(new CompatToggleButton(
+            // 三列行占 ecmButtons[2..4]（与 SLOTS 顺序 A,B,r1,r2,r3 对齐）。
+            this.ecmButtons[index + 2] = this.addRenderableWidget(new CompatToggleButton(
                     x, ecmLine1, sonarThird, ROW_HEIGHT,
                     this.compat$ecmText(slot), button -> this.compat$captureEcmSlot(slot)));
         }
-        final int wirelessSlot =
-                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS;
-        this.ecmButtons[0] = this.addRenderableWidget(new CompatToggleButton(
-                left, ecmLine2, sonarHalf, ROW_HEIGHT, this.compat$ecmText(wirelessSlot),
-                button -> this.compat$captureEcmSlot(wirelessSlot)));
+        int[] ecmWireless = {com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS_A,
+                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS_B};
+        for (int index = 0; index < ecmWireless.length; index++) {
+            final int slot = ecmWireless[index];
+            this.ecmButtons[index] = this.addRenderableWidget(new CompatToggleButton(
+                    left + (sonarHalf + 6) * index, ecmLine2, sonarHalf, ROW_HEIGHT,
+                    this.compat$ecmText(slot), button -> this.compat$captureEcmSlot(slot)));
+        }
+        if (!this.ecmRefreshSent && this.controllerPos != null) {
+            this.ecmRefreshSent = true;
+            this.compat$requestEcmSync();
+        }
         // 右半边有意留空：与「无线红石 A / 无线红石 B」那两列同一条线，视觉上是同一种成对行。
         if (!this.ecmRefreshSent && this.controllerPos != null) {
             this.ecmRefreshSent = true;
@@ -1112,16 +1125,18 @@ public class FireControlEyeSettingsScreen extends Screen {
         this.compat$section(graphics, left, this.sectionSonar, "gui.firecontrolcompat.section_sonar");
         this.compat$section(graphics, left, this.sectionRadar, "gui.firecontrolcompat.section_radar");
         this.compat$section(graphics, left, this.sectionEsm, "gui.firecontrolcompat.section_esm");
-        // ECM 触发源：自己一个小标题 + 四行（四行本身是控件，在上面的 super.render 里画）。
+        // ECM 触发源：自己一个小标题 + 两行（两行本身是控件，在上面的 super.render 里画）。
         this.compat$section(graphics, left, this.sectionEcm, "gui.firecontrolcompat.ecm_bind");
         // 四行的字来自服务端回显，回包随时可能到（点一下、或别处改过），所以每帧照缓存重画一次。
         this.compat$refreshEcmKeys();
 
-        // 四条动作各自的小标题（灰字，不占按钮宽度）：文字来自 BindAction 的名字。
+        // 两条动作各自的<b>子标题</b>（灰字，不占按钮宽度）。这里用专门的 sub_* 键：
+        // 之前直接把 BindAction.labelKey() 当标题画，而那个键是给按钮用的带参格式串，
+        // 于是页顶出现了"全屏阻塞 %s"这种占位文本。
         this.compat$section(graphics, left, this.rowEsmDeceiveT,
-                com.qkdream.firecontrolcompat.esm.BindAction.ESM_DECEIVE.labelKey());
+                "gui.firecontrolcompat.sub_esm_deceive");
         this.compat$section(graphics, left, this.rowEsmBarrageT,
-                com.qkdream.firecontrolcompat.esm.BindAction.ESM_BARRAGE.labelKey());
+                "gui.firecontrolcompat.sub_esm_barrage");
         graphics.drawString(this.font, Component.translatable("gui.firecontrolcompat.radar_name"),
                 left, this.cy(this.rowName) + 5, LABEL, false);
         graphics.drawString(this.font, Component.translatable("gui.firecontrolcompat.laser_code"),
@@ -1511,7 +1526,7 @@ public class FireControlEyeSettingsScreen extends Screen {
         return Component.translatable(ecmRowKey(slot), name);
     }
 
-    /** 槽 → 那一类遥控器（无线红石与全键盘都走 {@code Type.WIRELESS}）。 */
+    /** 槽 → 那一类遥控器（无线红石 A/B 与全键盘都走 {@code Type.WIRELESS}）。 */
     private static RemoteControllerCompat.Type ecmTypeFor(int slot) {
         return switch (slot) {
             case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1 ->
@@ -1525,13 +1540,15 @@ public class FireControlEyeSettingsScreen extends Screen {
     /** 槽 → 行标签的 lang 键（都带一个 {@code %s} 给当前值）。 */
     private static String ecmRowKey(int slot) {
         return switch (slot) {
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS_A ->
+                    "gui.firecontrolcompat.ecm_row_wireless_a";
+            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS_B ->
+                    "gui.firecontrolcompat.ecm_row_wireless_b";
             case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1 ->
                     "gui.firecontrolcompat.ecm_row_remote1";
             case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2 ->
                     "gui.firecontrolcompat.ecm_row_remote2";
-            case com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE3 ->
-                    "gui.firecontrolcompat.ecm_row_remote3";
-            default -> "gui.firecontrolcompat.ecm_row_wireless";
+            default -> "gui.firecontrolcompat.ecm_row_remote3";
         };
     }
 
@@ -1598,12 +1615,9 @@ public class FireControlEyeSettingsScreen extends Screen {
         }
     }
 
-    /** 照缓存重画 ECM 四行（文字 + 抓键高亮）。 */
+    /** 照缓存重画 ECM 五行（文字 + 抓键高亮）。 */
     private void compat$refreshEcmKeys() {
-        int[] slots = {com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_WIRELESS,
-                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE1,
-                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE2,
-                com.qkdream.firecontrolcompat.network.EcmBindSetPayload.SLOT_REMOTE3};
+        int[] slots = EcmBindSelectState.SLOTS;
         for (int index = 0; index < this.ecmButtons.length && index < slots.length; index++) {
             CompatToggleButton button = this.ecmButtons[index];
             if (button == null) {
@@ -1615,18 +1629,6 @@ public class FireControlEyeSettingsScreen extends Screen {
         }
     }
 
-    /** 清空（ESC/退格走这里）。 */
-    private void compat$clearPodSlot() {
-        try {
-            if (this.controllerPos != null) {
-                PacketDistributor.sendToServer(new com.qkdream.firecontrolcompat.network.PodSlotRequestPayload(
-                        this.controllerPos, this.controllerSubLevel,
-                        com.qkdream.firecontrolcompat.network.PodSlotRequestPayload.MODE_CLEAR));
-            }
-        } catch (Throwable ignored) {
-            // 同上
-        }
-    }
     // ---------------------------------------------------------------- 电子战分区（ESM）
 
     /** 某个动作的 A 行（三条通道）在内容坐标里的位置。 */
@@ -1954,13 +1956,9 @@ public class FireControlEyeSettingsScreen extends Screen {
      */
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (this.podSlotButton != null && this.podSlotButton.visible
-                && (keyCode == 256 || keyCode == 259 || keyCode == 261)
-                && this.esmCapturing == null && this.radarCapturing == null
-                && this.sonarCapturing == null && this.ecmCapturingSlot < 0) {
-            this.compat$clearPodSlot();
-            return true;
-        }
+        // 注意：ESC 曾经在这里"顺手清掉吊舱绑定"，把刚绑好的吊舱写成了 pod=none
+        //（`pod-slot: set … pod=none` 那行就是这么来的）。吊舱现在只读展示，
+        // 解绑只走"潜行右键计算机"这一个明确手势，这里不再清任何东西。
         if (this.ecmCapturingSlot >= 0) {
             return this.compat$takeEcmKey(keyCode, scanCode);
         }

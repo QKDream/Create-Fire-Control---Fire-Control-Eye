@@ -103,6 +103,10 @@ public final class RadarPower {
     private static final Map<StabilizerControllerBlockEntity, Long> AIRCRAFT_SKIPPED_AT =
             new IdentityHashMap<>();
 
+    /** 每台计算机上一次打 kind 判据那行的 tick。 */
+    private static final Map<StabilizerControllerBlockEntity, Long> KIND_LOGGED_AT =
+            new IdentityHashMap<>();
+
     private RadarPower() {
     }
 
@@ -154,19 +158,85 @@ public final class RadarPower {
     }
 
     /**
-     * 这是不是一台"机载雷达"计算机。
+     * 这是不是一台<b>纯机载雷达</b>计算机 —— 判据照抄上游自己那一套，不用 {@code isAircraftRadarMode()}。
      *
-     * <p>{@code isAircraftRadarMode()} 读不到时按"不是"处理：宁可把它当地面机（我们照旧管），
-     * 也不要因为一次异常把地面雷达功能静默关掉。</p>
+     * <h2>为什么不看 isAircraftRadarMode()</h2>
+     *
+     * <p>1.0.5.1 的字节码：{@code isAircraftRadarMode()} 直接 {@code return isAircraftRadarActive();}，
+     * 而 {@code isAircraftRadarActive() = aircraftRadarPowered && hasAircraftRadar()}。也就是说它回答的是
+     * "<b>机载雷达此刻是否在工作</b>"，<b>不是</b>"这台机器是不是机载"。一台地面计算机只要
+     * {@code AIRCRAFT_RADAR} 这个绑定槽上有东西（玩家用它接过雷达），就会被这个回答误判成机载 ——
+     * 我们的开关于是整台失效，RWR / 反辐射 / ECM 三条 gating 都不再出现（现场那条
+     * {@code radar power: skip aircraft=…} 就是这么来的）。</p>
+     *
+     * <h2>上游真正用来区分机载/地面的东西</h2>
+     *
+     * <p>{@code isRadarActive()}（字节码）：{@code hasAircraftRadar() ? aircraftRadarPowered : <地面
+     * RADAR_BEARING 解析>}。两个判定都建立在<b>绑定槽</b>上：{@code AIRCRAFT_RADAR} 与
+     * {@code RADAR_BEARING}。所以这里也只看这两个槽：</p>
+     *
+     * <ul>
+     *   <li>只有 {@code AIRCRAFT_RADAR} 有效绑定 ⇒ 机载；</li>
+     *   <li>有 {@code RADAR_BEARING} 有效绑定（含两个槽都绑的那种）⇒ 地面 —— 现场那台正属此类，
+     *       我们的地面开关必须继续管它。</li>
+     * </ul>
      */
     public static boolean isAircraftRadar(StabilizerControllerBlockEntity controller) {
         if (controller == null) {
             return false;
         }
         try {
-            return controller.isAircraftRadarMode();
+            if (!controller.hasAircraftRadar()) {
+                return false;
+            }
+            // 两个槽都有效 ⇒ 用户实际在用的那台是地面雷达（他明确说"那台是地面雷达"），按地面处理。
+            return !groundBearingBound(controller);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /** 地面雷达轴承槽有没有有效绑定（与上游 {@code isRadarActive} 的非机载分支同一判据）。 */
+    public static boolean groundBearingBound(StabilizerControllerBlockEntity controller) {
+        if (controller == null) {
+            return false;
+        }
+        try {
+            BindingRef ref = controller.getBinding(BindingSlot.RADAR_BEARING);
+            return ref != null && ref.isSameTarget(controller.getLevel());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 判据：这台计算机被本模组判成哪一类，以及用的是上游哪一个字段。
+     *
+     * <p>{@code radar power: kind=<aircraft|ground> controller=<pos> via=<上游字段名>}，每台 100 tick
+     * 一行（只在本模组真的在管它的开关时才打）。</p>
+     */
+    public static void logKind(StabilizerControllerBlockEntity controller) {
+        try {
+            if (controller == null) {
+                return;
+            }
+            Level level = controller.getLevel();
+            if (level == null || level.isClientSide) {
+                return;
+            }
+            long now = level.getGameTime();
+            Long last = KIND_LOGGED_AT.get(controller);
+            if (last != null && now - last < 100L) {
+                return;
+            }
+            KIND_LOGGED_AT.put(controller, now);
+            boolean aircraft = isAircraftRadar(controller);
+            FireControlCompat.LOGGER.info("radar power: kind={} controller={} via={}",
+                    aircraft ? "aircraft" : "ground",
+                    controller.getBlockPos().toShortString(),
+                    aircraft ? "hasAircraftRadar" : "RADAR_BEARING");
+        } catch (Throwable ignored) {
+            // 一行判据不值得打断
         }
     }
 
@@ -281,6 +351,19 @@ public final class RadarPower {
         FireControlCompat.LOGGER.info(
                 "radar power: be={} on={} by={} via={}",
                 controller.getBlockPos().toShortString(), on, nameOf(by), via == null ? "-" : via);
+        // 判据：写完之后这台机器在两条判定上的真实读数（"没关成"时一眼看出卡在哪一条）。
+        boolean nowOff;
+        boolean active;
+        try {
+            nowOff = isOff(controller);
+            active = controller.isRadarActive();
+        } catch (Throwable ignored) {
+            nowOff = false;
+            active = true;
+        }
+        FireControlCompat.LOGGER.info(
+                "radar power: state={} controller={} isOff={} isRadarActive={}",
+                on ? "on" : "off", controller.getBlockPos().toShortString(), nowOff, active);
         if (by != null) {
             // 立刻回灌一次，HUD 不用等下一个同步周期。
             send(by, on);
@@ -449,6 +532,7 @@ public final class RadarPower {
         SENT.clear();
         RWR_GATED_AT.clear();
         AIRCRAFT_SKIPPED_AT.clear();
+        KIND_LOGGED_AT.clear();
         RadarPowerTrigger.clear();
     }
 

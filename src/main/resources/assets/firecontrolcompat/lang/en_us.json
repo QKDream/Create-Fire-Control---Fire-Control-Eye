@@ -233,7 +233,7 @@
   "message.firecontrolcompat.radar_on": "Radar powered on",
   "message.firecontrolcompat.radar_off": "Radar powered off",
   "message.firecontrolcompat.radar_no_computer": "No fire control computer in reach",
-  "gui.firecontrolcompat.section_esm": "Electronic warfare",
+  "gui.firecontrolcompat.section_esm": "Electronic warfare / ECM",
   "gui.firecontrolcompat.bind.radar_power": "Radar power %s",
   "gui.firecontrolcompat.bind.esm_deceive": "Deception",
   "gui.firecontrolcompat.bind.esm_barrage": "Full-screen barrage",
@@ -266,8 +266,11 @@
   "message.firecontrolcompat.pod_selected_controller": "Selected fire-control computer (%s) - right-click the jamming pod to bind",
   "message.firecontrolcompat.pod_failed": "Jamming pod binding failed (too far / selection expired)",
   "gui.firecontrolcompat.ecm_bind": "ECM trigger sources",
-  "gui.firecontrolcompat.ecm_row_wireless": "ECM wireless: %s",
   "gui.firecontrolcompat.ecm_row_remote1": "ECM remote 1 (normal): %s",
   "gui.firecontrolcompat.ecm_row_remote2": "ECM remote 2 (advanced): %s",
-  "gui.firecontrolcompat.ecm_row_remote3": "ECM remote 3 (keyboard): %s"
+  "gui.firecontrolcompat.ecm_row_remote3": "ECM remote 3 (keyboard): %s",
+  "gui.firecontrolcompat.sub_esm_deceive": "▸ Deception",
+  "gui.firecontrolcompat.sub_esm_barrage": "▸ Full-screen barrage",
+  "gui.firecontrolcompat.ecm_row_wireless_a": "ECM wireless A: %s",
+  "gui.firecontrolcompat.ecm_row_wireless_b": "ECM wireless B: %s"
 }

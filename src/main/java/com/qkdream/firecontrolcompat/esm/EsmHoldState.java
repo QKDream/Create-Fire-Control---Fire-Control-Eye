@@ -92,7 +92,40 @@ public final class EsmHoldState {
             }
             ServerPlayer seated = com.qkdream.firecontrolcompat.sonar.SonarLock
                     .operatorOf(controller);
-            return seated != null && heldRecently(seated, key, now);
+            if (seated != null && heldRecently(seated, key, now)) {
+                return true;
+            }
+            // 兜底：站着操作地面计算机的玩家既不在遥控会话里、也没有"车辆→计算机"的座席关系，
+            // 上游两条路都会落空。这里退到"这台跟前 16 格内最近的玩家"，只认那一个人按的键。
+            return nearestNearby(controller, key, now);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 计算机跟前 16 格内最近的玩家是否按着这个键（没有操作手时的兜底）。 */
+    private static boolean nearestNearby(StabilizerControllerBlockEntity controller, String key,
+            long now) {
+        try {
+            net.minecraft.world.level.Level level = controller.getLevel();
+            if (level == null) {
+                return false;
+            }
+            net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
+                    .worldCenter(level, controller.getBlockPos());
+            ServerPlayer best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (net.minecraft.world.entity.player.Player player : level.players()) {
+                if (!(player instanceof ServerPlayer serverPlayer)) {
+                    continue;
+                }
+                double distance = player.distanceToSqr(at);
+                if (distance <= 256.0D && distance < bestDistance) {
+                    bestDistance = distance;
+                    best = serverPlayer;
+                }
+            }
+            return best != null && heldRecently(best, key, now);
         } catch (Throwable ignored) {
             return false;
         }

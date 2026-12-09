@@ -52,17 +52,20 @@ public final class EcmInputs {
     /** 每台计算机上一次的"开/关"。用 IdentityHashMap：键是方块实体本身。 */
     private static final Map<StabilizerControllerBlockEntity, Boolean> LAST = new IdentityHashMap<>();
 
-    /** 四槽各自的读数。 */
-    public record Eval(boolean wireless, boolean r1, boolean r2, boolean r3) {
+    /** 五槽各自的读数。 */
+    public record Eval(boolean wa, boolean wb, boolean r1, boolean r2, boolean r3) {
 
         public boolean any() {
-            return this.wireless || this.r1 || this.r2 || this.r3;
+            return this.wa || this.wb || this.r1 || this.r2 || this.r3;
         }
 
         /** 第一个亮的槽（没有就是 {@code none}），判据里的 {@code source=}。 */
         public String source() {
-            if (this.wireless) {
-                return "wireless";
+            if (this.wa) {
+                return "wirelessA";
+            }
+            if (this.wb) {
+                return "wirelessB";
             }
             if (this.r1) {
                 return "r1";
@@ -82,7 +85,8 @@ public final class EcmInputs {
                 return "";
             }
             return switch (source) {
-                case "wireless" -> input.wireless();
+                case "wirelessA" -> input.wirelessA();
+                case "wirelessB" -> input.wirelessB();
                 case "r1" -> input.remote1();
                 case "r2" -> input.remote2();
                 case "r3" -> input.remote3();
@@ -90,9 +94,10 @@ public final class EcmInputs {
             };
         }
 
-        /** 判据里的四个值。 */
+        /** 判据里的五个值。 */
         public String describe() {
-            return "wireless=" + onOff(this.wireless)
+            return "wa=" + onOff(this.wa)
+                    + " wb=" + onOff(this.wb)
                     + " r1=" + onOff(this.r1)
                     + " r2=" + onOff(this.r2)
                     + " r3=" + onOff(this.r3);
@@ -163,7 +168,7 @@ public final class EcmInputs {
             }
             if (tick % HEARTBEAT == 0L) {
                 FireControlCompat.LOGGER.info(
-                        "ecm: eval controller={} wireless=off r1=off r2=off r3=off state=off "
+                        "ecm: eval controller={} wa=off wb=off r1=off r2=off r3=off state=off "
                                 + "source=none gated=radar-off",
                         controller.getBlockPos().toShortString());
             }
@@ -171,16 +176,18 @@ public final class EcmInputs {
         }
         EcmBind.EcmInput input = EcmBind.of(level, controller);
         boolean available = available();
-        // 无线红石那一槽只看终端信号；三条遥控再看"客户端说它按着"。
-        boolean wireless = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
-                input.wireless(), false);
+        // 无线红石两槽只看终端信号；三条遥控再看"客户端说它按着"。
+        boolean wa = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
+                input.wirelessA(), false);
+        boolean wb = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
+                input.wirelessB(), false);
         boolean r1 = pressed(level, controller, RemoteControllerCompat.Type.NORMAL,
                 input.remote1(), true);
         boolean r2 = pressed(level, controller, RemoteControllerCompat.Type.ADVANCED,
                 input.remote2(), true);
         boolean r3 = pressed(level, controller, RemoteControllerCompat.Type.WIRELESS,
                 input.remote3(), true);
-        Eval eval = new Eval(wireless, r1, r2, r3);
+        Eval eval = new Eval(wa, wb, r1, r2, r3);
         boolean state = eval.any();
         String source = eval.source();
         String key = eval.keyOf(source, input);
@@ -220,7 +227,8 @@ public final class EcmInputs {
             if (com.qkdream.firecontrolcompat.RadarPower.isOff(controller)) {
                 return true;
             }
-            return controller.isAircraftRadarMode() && !controller.isRadarActive();
+            return com.qkdream.firecontrolcompat.RadarPower.isAircraftRadar(controller)
+                    && !controller.isRadarActive();
         } catch (Throwable ignored) {
             return false;
         }

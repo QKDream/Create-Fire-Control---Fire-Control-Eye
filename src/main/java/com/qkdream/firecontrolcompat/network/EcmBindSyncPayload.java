@@ -25,28 +25,29 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /**
- * 服务端 → 客户端：这台计算机的 ECM 四槽现值 + <b>可以绑的候选键</b>，并打开 ECM 绑定页。
+ * 服务端 → 客户端：这台计算机的 ECM 五槽现值 + <b>可以绑的候选键</b>。
  *
- * <p>与 {@link RadarPowerBindSyncPayload} 同一套语汇（只画服务端说过的话），但 ECM 的四条槽
- * <b>不是</b>雷达开关那四样：它存在自己的账本 {@link EcmBind} 里，槽名就是
- * {@code wireless / remote1 / remote2 / remote3}。所以这里回的也是那四个字符串，外加一张候选表。</p>
+ * <p>与 {@link RadarPowerBindSyncPayload} 同一套语汇（只画服务端说过的话），但 ECM 的槽
+ * <b>不是</b>雷达开关那几样：它存在自己的账本 {@link EcmBind} 里，槽名就是
+ * {@code wirelessA / wirelessB / remote1 / remote2 / remote3}。所以这里回的也是那五个字符串，
+ * 外加一张候选表。</p>
  *
  * <h2>候选表从哪来</h2>
  *
  * <p>不另造一套键名：{@link DriveByWireCompat#keys} 与 {@code names} 就是火控学自己线控遥控器
- * 的键表（普通 6 条、高级 25 条），无线红石那一槽用的是终端信号表里此刻真的在跳的键
+ * 的键表（普通 6 条、高级 25 条），无线红石两槽用的是终端信号表里此刻真的在跳的键
  * （{@link DriveByWireCompat#signals}），读不到就退回同一张键表。每一行都带着它<b>属于哪个槽</b>，
- * 于是页面只要按当前选中的槽筛一遍就能画，不需要第二次往返。</p>
+ * 于是页面只要按当前槽筛一遍就能画，不需要第二次往返。</p>
  */
-public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel, String wireless,
-        String remote1, String remote2, String remote3, List<Candidate> candidates)
-        implements CustomPacketPayload {
+public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel, String wirelessA,
+        String wirelessB, String remote1, String remote2, String remote3,
+        List<Candidate> candidates) implements CustomPacketPayload {
 
     /** 一条候选：绑给哪个槽、绑的值、以及给人看的名字。 */
     public record Candidate(String slot, String key, String label) {
     }
 
-    /** 一台控制器最多几条候选（高级遥控器 25 条 + 普通 6 + 无线 6 + 终端实时信号）。 */
+    /** 一台控制器最多几条候选。 */
     private static final int MAX_CANDIDATES = 96;
 
     public static final Type<EcmBindSyncPayload> TYPE = new Type<>(
@@ -62,7 +63,8 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
         if (payload.controllerSubLevel != null) {
             buffer.writeUUID(payload.controllerSubLevel);
         }
-        buffer.writeUtf(payload.wireless == null ? "" : payload.wireless, 64);
+        buffer.writeUtf(payload.wirelessA == null ? "" : payload.wirelessA, 64);
+        buffer.writeUtf(payload.wirelessB == null ? "" : payload.wirelessB, 64);
         buffer.writeUtf(payload.remote1 == null ? "" : payload.remote1, 64);
         buffer.writeUtf(payload.remote2 == null ? "" : payload.remote2, 64);
         buffer.writeUtf(payload.remote3 == null ? "" : payload.remote3, 64);
@@ -80,7 +82,8 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
     private static EcmBindSyncPayload read(RegistryFriendlyByteBuf buffer) {
         BlockPos pos = buffer.readBlockPos();
         UUID sub = buffer.readBoolean() ? buffer.readUUID() : null;
-        String wireless = buffer.readUtf(64);
+        String wirelessA = buffer.readUtf(64);
+        String wirelessB = buffer.readUtf(64);
         String remote1 = buffer.readUtf(64);
         String remote2 = buffer.readUtf(64);
         String remote3 = buffer.readUtf(64);
@@ -89,7 +92,8 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
         for (int index = 0; index < count && index < MAX_CANDIDATES; index++) {
             candidates.add(new Candidate(buffer.readUtf(16), buffer.readUtf(64), buffer.readUtf(64)));
         }
-        return new EcmBindSyncPayload(pos, sub, wireless, remote1, remote2, remote3, candidates);
+        return new EcmBindSyncPayload(pos, sub, wirelessA, wirelessB, remote1, remote2, remote3,
+                candidates);
     }
 
     public static void register(RegisterPayloadHandlersEvent event) {
@@ -102,7 +106,7 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
                 .accept(payload));
     }
 
-    /** 把某台计算机的四槽 + 候选表发给这个玩家；发不出去就不发，页面保持上一次的样子。 */
+    /** 把某台计算机的五槽 + 候选表发给这个玩家；发不出去就不发，页面保持上一次的样子。 */
     public static void send(ServerPlayer player, BlockPos controllerPos, UUID controllerSubLevel) {
         if (player == null || controllerPos == null) {
             return;
@@ -116,8 +120,8 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
             EcmBind.EcmInput input = EcmBind.of(player.level(), controller);
             PacketDistributor.sendToPlayer(player, new EcmBindSyncPayload(
                     controllerPos, controllerSubLevel,
-                    input.wireless(), input.remote1(), input.remote2(), input.remote3(),
-                    candidates(player.level(), controller)));
+                    input.wirelessA(), input.wirelessB(), input.remote1(), input.remote2(),
+                    input.remote3(), candidates(player.level(), controller)));
         } catch (Throwable ignored) {
             // 读不出来就不回话：页面照旧显示服务端上一次说的值。
         }
@@ -126,9 +130,8 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
     /**
      * 这台计算机现在能绑的那些键。
      *
-     * <p>三个遥控槽各用火控学自己的键表；无线红石那一槽优先用它的终端此刻真的在发的信号
-     * （{@link DriveByWireCompat#signals}），读不到再退回同一张表 —— 于是"一个终端都没接"
-     * 的计算机也照样能把四个槽绑满。</p>
+     * <p>三个遥控槽各用火控学自己的键表；无线红石两槽优先用它的终端此刻真的在发的信号
+     * （{@link DriveByWireCompat#signals}），读不到再退回同一张表。</p>
      */
     public static List<Candidate> candidates(Level level,
             StabilizerControllerBlockEntity controller) {
@@ -142,14 +145,16 @@ public record EcmBindSyncPayload(BlockPos controllerPos, UUID controllerSubLevel
             addKeys(result, EcmBind.SLOT_REMOTE3, RemoteControllerCompat.Type.WIRELESS);
             Set<String> live = liveSignals(level, controller);
             if (live.isEmpty()) {
-                addKeys(result, EcmBind.SLOT_WIRELESS, RemoteControllerCompat.Type.WIRELESS);
+                addKeys(result, EcmBind.SLOT_WIRELESS_A, RemoteControllerCompat.Type.WIRELESS);
+                addKeys(result, EcmBind.SLOT_WIRELESS_B, RemoteControllerCompat.Type.WIRELESS);
             } else {
                 for (String key : live) {
-                    result.add(new Candidate(EcmBind.SLOT_WIRELESS, key, key));
+                    result.add(new Candidate(EcmBind.SLOT_WIRELESS_A, key, key));
+                    result.add(new Candidate(EcmBind.SLOT_WIRELESS_B, key, key));
                 }
             }
         } catch (Throwable ignored) {
-            // 候选表建不出来就只回四槽的值：页面仍然能显示"现在绑的是什么"。
+            // 候选表建不出来就只回五槽的值：页面仍然能显示"现在绑的是什么"。
         }
         return result;
     }

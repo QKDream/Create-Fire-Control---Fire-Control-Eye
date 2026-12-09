@@ -57,12 +57,23 @@ public class PodSlot extends SavedData {
             return null;
         }
         try {
-            String key = RadarNameStore.keyOf(level, controller);
+            List<String> keys = keysOf(level, controller);
             PodSlot store = storeOf(level);
-            BlockPos filed = store == null ? null : store.entries.get(key);
+            BlockPos filed = null;
+            String hitKey = null;
+            if (store != null) {
+                for (String candidate : keys) {
+                    BlockPos found = store.entries.get(candidate);
+                    if (found != null) {
+                        filed = found;
+                        hitKey = candidate;
+                        break;
+                    }
+                }
+            }
             if (filed != null) {
                 FireControlCompat.LOGGER.info("pod-slot: read controller={} key={} from=index value={}",
-                        controller.getBlockPos().toShortString(), key, filed.toShortString());
+                        controller.getBlockPos().toShortString(), hitKey, filed.toShortString());
                 // 1.80：镜像只是副本，写它失败绝不能把"账本里已经读到了"作废。
                 // 之前这里任何异常都会落到最外层 catch ⇒ 返回 null ⇒ bound() 报 pod=-，
                 // 而日志里明明有 "read ... from=index value=..."。
@@ -76,12 +87,13 @@ public class PodSlot extends SavedData {
                 }
                 return filed;
             }
+            String key = keys.isEmpty() ? "-" : keys.get(0);
             BlockPos mirrored = mirrored(controller);
             if (mirrored != null) {
                 FireControlCompat.LOGGER.info("pod-slot: read controller={} key={} from=mirror value={}",
                         controller.getBlockPos().toShortString(), key, mirrored.toShortString());
-                if (store != null) {
-                    store.entries.put(key, mirrored);
+                if (store != null && !keys.isEmpty()) {
+                    store.entries.put(keys.get(0), mirrored);
                     store.setDirty();
                 }
                 BindStoreMirror.logMigrateFromCopy(MIRROR_STORE, 1);
@@ -168,13 +180,23 @@ public class PodSlot extends SavedData {
             return false;
         }
         try {
-            String key = RadarNameStore.keyOf(level, controller);
+            List<String> keys = keysOf(level, controller);
+            if (keys.isEmpty()) {
+                return false;
+            }
+            String key = keys.get(0);
             PodSlot store = storeOf(level);
             if (store != null) {
                 if (pod == null) {
-                    store.entries.remove(key);
+                    for (String candidate : keys) {
+                        store.entries.remove(candidate);
+                    }
                 } else {
-                    store.entries.put(key, pod.immutable());
+                    // 双写：正规键（控制器自己的 level）+ 兜底键（调用方的 level）。
+                    // 跨子层时这两个键曾经不同 ⇒ "写进去了、读出来是空"。
+                    for (String candidate : keys) {
+                        store.entries.put(candidate, pod.immutable());
+                    }
                 }
                 store.setDirty();
             }
@@ -184,13 +206,34 @@ public class PodSlot extends SavedData {
                 mirror(controller, pod);
             }
             version++;
-            FireControlCompat.LOGGER.info("pod-slot: set controller={} pod={} key={} ok=true",
+            // 判据：写完立刻回读一次，并把两个键都打出来 —— 写入成功但读不出的情况一眼可见。
+            BlockPos readback = store == null ? null : store.entries.get(key);
+            FireControlCompat.LOGGER.info(
+                    "pod-slot: set controller={} pod={} key={} keys={} verify={} ok=true",
                     controller.getBlockPos().toShortString(),
-                    pod == null ? "none" : pod.toShortString(), key);
+                    pod == null ? "none" : pod.toShortString(), key, keys,
+                    readback == null ? "none" : readback.toShortString());
             return true;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** 这台计算机可能的身份键：正规键（控制器自己的 level）在前，兜底键（调用方 level）在后。 */
+    private static List<String> keysOf(Level level, StabilizerControllerBlockEntity controller) {
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        try {
+            Level own = controller.getLevel() == null ? level : controller.getLevel();
+            keys.add(RadarNameStore.keyOf(own, controller));
+        } catch (Throwable ignored) {
+            // 正规键算不出来就只试兜底键
+        }
+        try {
+            keys.add(RadarNameStore.keyOf(level, controller));
+        } catch (Throwable ignored) {
+            // 兜底键也算不出来
+        }
+        return new ArrayList<>(keys);
     }
 
     public static long version() {

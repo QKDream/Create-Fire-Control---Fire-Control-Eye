@@ -263,6 +263,24 @@ public final class DatalinkBinding {
         if (level.isClientSide || !(player instanceof ServerPlayer serverPlayer)) {
             return false;
         }
+        // 判据：扳手这一次到底打在哪个方块上（注册 id + 坐标 + 关卡 + 是不是吊舱）。
+        // 绑定失败时一眼分清是"打错方块"（hit 是别的 id）还是"读不到方块"（hit=none）。
+        try {
+            String hit = "none";
+            try {
+                hit = String.valueOf(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(
+                        com.qkdream.firecontrolcompat.SubLevelPositions
+                                .blockState(level, event.getPos()).getBlock()));
+            } catch (Throwable ignored) {
+                hit = "none";
+            }
+            FireControlCompat.LOGGER.info("esm: pod-probe hit={} pos={} level={} is-pod={}",
+                    hit, event.getPos().toShortString(),
+                    com.qkdream.firecontrolcompat.SableLevels.describe(level),
+                    com.qkdream.firecontrolcompat.esm.EsmJammer.isPod(level, event.getPos()));
+        } catch (Throwable ignored) {
+            // 一行探针不影响绑定流程
+        }
         // 干扰吊舱（面包学的方块，没有 BlockEntity）：与数据链同形的"扳手选中 → 再点计算机"。
         try {
             if (com.qkdream.firecontrolcompat.esm.EsmJammer.isPod(level, event.getPos())) {
@@ -285,10 +303,11 @@ public final class DatalinkBinding {
                             : !fresh ? "expired"
                             : (dist >= 0.0D && dist > 128.0D) ? "too-far" : "ok";
                     FireControlCompat.LOGGER.info(
-                            "esm: bind-attempt controller={} pending={} dist={} reason={} order=controller-first",
+                            "esm: bind-attempt controller={} pending={} dist={} reason={} "
+                                    + "order=controller-first pod-id={}",
                             pendingController.pos().toShortString(), event.getPos().toShortString(),
                             dist < 0.0D ? "-" : String.format(java.util.Locale.ROOT, "%.1f", dist),
-                            reason);
+                            reason, com.qkdream.firecontrolcompat.esm.EsmJammer.POD_ID);
                     if ("ok".equals(reason)) {
                         PENDING_CONTROLLER.remove(player.getUUID());
                         PENDING_POD.remove(player.getUUID());
@@ -408,11 +427,13 @@ public final class DatalinkBinding {
                 }
             }
             FireControlCompat.LOGGER.info(
-                    "esm: bind-attempt controller={} pending={} dist={} reason={} order=pod-first level={}",
+                    "esm: bind-attempt controller={} pending={} dist={} reason={} order=pod-first "
+                            + "level={} pod-id={}",
                     controller.getBlockPos().toShortString(),
                     pod == null ? "none" : pod.pos().toShortString(),
                     podDist < 0.0D ? "-" : String.format(java.util.Locale.ROOT, "%.1f", podDist),
-                    podReason, com.qkdream.firecontrolcompat.SableLevels.describe(level));
+                    podReason, com.qkdream.firecontrolcompat.SableLevels.describe(level),
+                    com.qkdream.firecontrolcompat.esm.EsmJammer.POD_ID);
             if (pod == null) {
                 // 顺序 B 的起点：记住这台计算机，等玩家右键吊舱。
                 PENDING_CONTROLLER.put(player.getUUID(), new PodPending(
@@ -445,8 +466,20 @@ public final class DatalinkBinding {
             return false;
         }
         if (PENDING_POD.containsKey(player.getUUID())) {
-            FireControlCompat.LOGGER.info("esm: branch=none priority=0 pos={} reason=not-a-controller",
-                    event.getPos().toShortString());
+            // 手里已经选了一台计算机、却点在"既不是吊舱也不是计算机"的方块上：这就是 wrong-id。
+            String hit = "none";
+            try {
+                hit = String.valueOf(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(
+                        com.qkdream.firecontrolcompat.SubLevelPositions
+                                .blockState(level, event.getPos()).getBlock()));
+            } catch (Throwable ignored) {
+                hit = "none";
+            }
+            FireControlCompat.LOGGER.info(
+                    "esm: bind-attempt controller={} pending={} dist=- reason=wrong-id "
+                            + "order=pod-pending hit={} pod-id={}",
+                    "-", event.getPos().toShortString(), hit,
+                    com.qkdream.firecontrolcompat.esm.EsmJammer.POD_ID);
         }
         return false;
     }

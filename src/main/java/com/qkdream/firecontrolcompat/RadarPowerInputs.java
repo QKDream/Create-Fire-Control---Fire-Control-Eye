@@ -346,7 +346,7 @@ public final class RadarPowerInputs {
                     holder.player() == null
                             ? com.qkdream.firecontrolcompat.esm.EsmHoldState.Snapshot.EMPTY
                             : com.qkdream.firecontrolcompat.esm.EsmHoldState
-                                    .snapshot(holder.player().getUUID());
+                                    .snapshot(holder.player());
             java.util.Set<String> pressedKeys = new java.util.LinkedHashSet<>(snapshot.pressed());
             pressedKeys.addAll(snapshot.raw());
             FireControlCompat.LOGGER.info(

@@ -13,70 +13,86 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
- * "这个玩家现在按着哪些信号键"的服务端副本。
+ * "这个玩家现在按着哪些键"的服务端副本，<b>两套名字分开存</b>。
  *
- * <p>由 {@link EcmHoldPayload} 每次变化推一次，并且<b>按住时客户端每 10 tick 补发一次</b>；
- * 这里 {@link #EXPIRY_TICKS} tick 没收到新包才整条过期。客户端掉线/卡死不会让某个键"一直按着"，
- * 而"一直按住"本身也不会被误判成松手（上一版 40 tick 过期 + 只在变化时发送，就是玩家说的
- * "ECM 开了不持续"）。</p>
+ * <p>客户端每 10 tick 补发一次（{@link EcmHoldPayload}），所以这里用<b>墙钟毫秒</b>判过期 ——
+ * 上一版用"关卡 gameTime"，玩家与控制器不在同一个 level（子层/跨维度）时会立刻判过期，
+ * 表现就是"绑了键、按下去没反应"。</p>
  *
- * <p>用途只有一个：给<b>坐着/站着操作那台计算机的人</b>补一条按下路径。上游的
- * {@code RemoteInputTracker} 只认遥控会话，飞行/站着按键永远进不去。</p>
+ * <p>两套名字：</p>
+ * <ul>
+ *   <li>{@code pressed} —— 上游键位表（{@code keyUp}/{@code buttonA}），线控普通/高级用；</li>
+ *   <li>{@code raw} —— 原始键盘扫描（{@code key_82}），全键盘槽用（设置页存的就是这个名字）。</li>
+ * </ul>
  */
 public final class EsmHoldState {
 
-    /** 多久没收到新包就过期（tick）。客户端每 10 tick 补发一次，给足 10 秒容错。 */
-    public static final int EXPIRY_TICKS = 200;
+    /** 多久没收到新包就过期（毫秒）。客户端每 10 tick（约 0.5 s）补发一次。 */
+    public static final long EXPIRY_MS = 8000L;
 
-    /** 判据限频（每处 200 tick 一行，或内容一变立刻一行）。 */
-    private static final int LOG_TICKS = 200;
+    /** 判据限频（毫秒）。 */
+    private static final long LOG_MS = 10_000L;
 
-    /** 判据上一次的内容签名：变了才立刻打，不变就等 {@link #LOG_TICKS}。 */
-    private static final Map<Object, String> LOG_SIG = new ConcurrentHashMap<>();
-
-    private record Held(Set<String> pressed, long acceptedAt, long expiresAt, String dimension) {
+    private record Held(Set<String> pressed, Set<String> raw, long acceptedAtMillis,
+            String dimension) {
     }
 
     private static final Map<UUID, Held> HELD = new ConcurrentHashMap<>();
 
-    /** 判据限频：owner 与 keep 各一张。 */
+    /** 判据限频与签名（owner / keep 各一份）。 */
     private static final Map<Object, Long> LOGGED_AT = new ConcurrentHashMap<>();
+    private static final Map<Object, String> LOG_SIG = new ConcurrentHashMap<>();
 
     private EsmHoldState() {
     }
 
-    /** 收下这个玩家现在按着的键。 */
-    public static void accept(ServerPlayer player, Set<String> pressed) {
+    /** 收下这个玩家现在按着的两套键。 */
+    public static void accept(ServerPlayer player, Set<String> pressed, Set<String> raw) {
         if (player == null) {
             return;
         }
         try {
-            long now = player.level() == null ? 0L : player.level().getGameTime();
-            Set<String> copy = pressed == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(pressed));
+            Set<String> a = pressed == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(pressed));
+            Set<String> b = raw == null ? Set.of() : Set.copyOf(new LinkedHashSet<>(raw));
             Held previous = HELD.get(player.getUUID());
-            HELD.put(player.getUUID(), new Held(copy, now, now + EXPIRY_TICKS,
+            HELD.put(player.getUUID(), new Held(a, b, System.currentTimeMillis(),
                     player.level() == null ? "" : player.level().dimension().location().toString()));
-            // 判据：只在集合真的变了时打（客户端 10 tick 补发的是同一份集合，不能每次都写一行）。
-            if (previous != null && previous.pressed().equals(copy)) {
+            // 判据：只在两套集合真的变了时打（10 tick 补发的是同一份，不该每次都写一行）。
+            if (previous != null && previous.pressed().equals(a) && previous.raw().equals(b)) {
                 return;
             }
-            FireControlCompat.LOGGER.info("ecm: hold recv player={} pressed={} count={}",
-                    shortId(player.getUUID()), copy, copy.size());
+            FireControlCompat.LOGGER.info(
+                    "ecm: hold recv player={} pressed={} raw={} count={}",
+                    shortId(player.getUUID()), a, b, a.size() + b.size());
         } catch (Throwable ignored) {
             // 收不下就当没按：宁可少一次触发，也不要一直按着。
         }
     }
 
-    /** 这个玩家此刻是否按着这个键。 */
+    /** 这个玩家此刻是否按着这个键（两套名字都算）。 */
     public static boolean pressed(UUID player, String key) {
+        return pressedVia(player, key) != null;
+    }
+
+    /** 命中来源：{@code raw} / {@code signal}，没按着就是 {@code null}。 */
+    private static String pressedVia(UUID player, String key) {
         if (player == null || key == null || key.isBlank()) {
-            return false;
+            return null;
         }
         try {
             Held held = HELD.get(player);
-            return held != null && held.pressed().contains(key);
+            if (held == null || System.currentTimeMillis() - held.acceptedAtMillis() > EXPIRY_MS) {
+                if (held != null) {
+                    HELD.remove(player);
+                }
+                return null;
+            }
+            if (held.raw().contains(key)) {
+                return "raw";
+            }
+            return held.pressed().contains(key) ? "signal" : null;
         } catch (Throwable ignored) {
-            return false;
+            return null;
         }
     }
 
@@ -113,18 +129,13 @@ public final class EsmHoldState {
         }
     }
 
-    /**
-     * 判据（每台 20 tick 一行）：这台计算机现在被谁操作、走哪一级认出来的、他按着什么。
-     *
-     * <p>会话那一级把三类遥控器都试一遍，所以这条日志能直接回答"为什么没认到人"。</p>
-     */
+    /** 判据（每台 10 秒一行，或内容变化立刻一行）：谁在操作、按着什么。 */
     public static void logOwner(StabilizerControllerBlockEntity controller) {
         try {
             if (controller == null) {
                 return;
             }
-            long now = controller.getLevel() == null ? 0L
-                    : controller.getLevel().getGameTime();
+            long now = System.currentTimeMillis();
             Object key = controller;
             Owner owner = null;
             for (RemoteControllerCompat.Type type : new RemoteControllerCompat.Type[] {
@@ -143,7 +154,7 @@ public final class EsmHoldState {
             String signature = via + "|" + player + "|" + pressed;
             Long last = LOGGED_AT.get(key);
             boolean same = signature.equals(LOG_SIG.get(key));
-            if (same && last != null && now - last < LOG_TICKS) {
+            if (same && last != null && now - last < LOG_MS) {
                 return;
             }
             LOGGED_AT.put(key, now);
@@ -157,67 +168,63 @@ public final class EsmHoldState {
     }
 
     /**
-     * 这台计算机的操作手有没有按着这个键（判据里的"客户端按压"补位）。
+     * 这台计算机的操作手有没有按着这个键。
      *
-     * <p>过期按<b>这台计算机所在关卡</b>的 gameTime 判：不同维度 tick 不同步。</p>
+     * @return {@code true} 表示按着（来源见 {@link #pressedVia}）
      */
     public static boolean pressedByOperator(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String key) {
+        return pressedViaOperator(controller, type, key) != null;
+    }
+
+    /**
+     * 同 {@link #pressedByOperator}，但返回命中来源：{@code raw} / {@code signal} / {@code null}。
+     *
+     * <p>全键盘槽存的是 {@code key_82} 这种原始键码，只在上游键位表里找不到 —— 只有 {@code raw}
+     * 那一路能命中；线控普通/高级则走 {@code signal} 那一路。</p>
+     */
+    public static String pressedViaOperator(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type, String key) {
         if (controller == null || key == null || key.isBlank()) {
-            return false;
+            return null;
         }
         long started = com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.begin();
         try {
             Owner owner = owner(controller, type);
             if (owner.player() == null) {
-                return false;
+                return null;
             }
-            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
-            if (!heldRecently(owner.player(), key, now)) {
-                return false;
+            String via = pressedVia(owner.player().getUUID(), key);
+            if (via != null) {
+                logKeep(controller, owner, type);
             }
-            logKeep(controller, owner, now);
-            return true;
+            return via;
         } catch (Throwable ignored) {
-            return false;
+            return null;
         } finally {
             com.qkdream.firecontrolcompat.PerfProbe.ESM_HOLD.record(started);
         }
     }
 
-    /** 判据：按住被认下来了，并且记录还很新（200 tick 一行，或 via 变了立刻一行）。 */
-    private static void logKeep(StabilizerControllerBlockEntity controller, Owner owner, long now) {
+    /** 判据：按住被认下来了（10 秒一行，或 via/type 变了立刻一行）。 */
+    private static void logKeep(StabilizerControllerBlockEntity controller, Owner owner,
+            RemoteControllerCompat.Type type) {
         try {
+            long now = System.currentTimeMillis();
             Object key = "keep:" + controller.getBlockPos().asLong();
-            String signature = owner.via() + "|" + shortId(owner.player().getUUID());
+            String signature = owner.via() + "|" + type + "|" + shortId(owner.player().getUUID());
             Long last = LOGGED_AT.get(key);
             boolean same = signature.equals(LOG_SIG.get(key));
-            if (same && last != null && now - last < LOG_TICKS) {
+            if (same && last != null && now - last < LOG_MS) {
                 return;
             }
             LOGGED_AT.put(key, now);
             LOG_SIG.put(key, signature);
-            UUID id = owner.player().getUUID();
-            Held held = HELD.get(id);
-            long age = held == null ? -1L : Math.max(0L, now - held.acceptedAt());
-            FireControlCompat.LOGGER.info("ecm: hold keep controller={} via={} age={} ticks",
-                    controller.getBlockPos().toShortString(), owner.via(), age);
+            FireControlCompat.LOGGER.info("ecm: hold keep controller={} via={} type={}",
+                    controller.getBlockPos().toShortString(), owner.via(), type);
         } catch (Throwable ignored) {
             // 一行判据不影响触发
         }
-    }
-
-    /** 这个玩家按着这个键，而且这条记录还没过期。 */
-    private static boolean heldRecently(ServerPlayer player, String key, long now) {
-        Held held = HELD.get(player.getUUID());
-        if (held == null) {
-            return false;
-        }
-        if (held.expiresAt() < now) {
-            HELD.remove(player.getUUID());
-            return false;
-        }
-        return held.pressed().contains(key);
     }
 
     /** 计算机跟前 16 格内最近的玩家（站着操作地面计算机的兜底）。 */
@@ -247,20 +254,26 @@ public final class EsmHoldState {
         }
     }
 
-    /** 这个玩家现在按着的键（诊断日志用，永不返回 {@code null}）。 */
+    /** 这个玩家现在按着的键（两套并集，诊断日志用）。 */
     public static Set<String> of(UUID player) {
         try {
             Held held = HELD.get(player);
-            return held == null ? Set.of() : held.pressed();
+            if (held == null) {
+                return Set.of();
+            }
+            Set<String> all = new LinkedHashSet<>(held.pressed());
+            all.addAll(held.raw());
+            return all;
         } catch (Throwable ignored) {
             return Set.of();
         }
     }
 
-    /** 过期清理。 */
-    public static void purge(long now) {
+    /** 过期清理（毫秒口径）。 */
+    public static void purge(long nowMillis) {
         try {
-            HELD.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
+            HELD.entrySet().removeIf(entry ->
+                    nowMillis - entry.getValue().acceptedAtMillis() > EXPIRY_MS);
         } catch (Throwable ignored) {
             // 清不掉只是多占几行内存
         }

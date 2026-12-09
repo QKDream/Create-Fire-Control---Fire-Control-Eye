@@ -275,16 +275,17 @@ public final class RadarPowerInputs {
             boolean wasPressed,
             String via,
             com.qkdream.firecontrolcompat.esm.BindAction action) {
+        String matchVia = null;
         boolean pressed = false;
         if (level != null && key != null && !key.isEmpty()) {
-            // ① 坐着的那个人真的按着这个键（客户端每 tick 报上来）。这一条不依赖遥控会话，
-            //    所以"绑了键就能用"——飞行员/操作手坐在席位上按键也算。
+            // ① 操作手真的按着这个键（客户端每 tick 报上来的两套名字）。不依赖遥控会话。
             try {
-                pressed = com.qkdream.firecontrolcompat.esm.EsmHoldState
-                        .pressedByOperator(controller, type, key);
+                matchVia = com.qkdream.firecontrolcompat.esm.EsmHoldState
+                        .pressedViaOperator(controller, type, key);
             } catch (Throwable ignored) {
-                pressed = false;
+                matchVia = null;
             }
+            pressed = matchVia != null;
             // ② 上游那两条老路：终端信号 / 遥控会话里的客户端按压。
             if (!pressed && DriveByWireCompat.isAvailable()) {
                 try {
@@ -292,11 +293,15 @@ public final class RadarPowerInputs {
                     if (hub != null && RemoteTerminalDetector.hasTerminal(controller, level, type)) {
                         pressed = DriveByWireCompat.signal(DriveByWireCompat.signals(level, hub.pos()), key) > 0
                                 || RemoteInputTracker.isPressed(controller, type, key);
+                        if (pressed) {
+                            matchVia = "signal";
+                        }
                     }
                 } catch (Throwable ignored) {
                     pressed = false;
                 }
             }
+            probe(controller, type, key, pressed, matchVia, action);
         }
         if (action != null && action.level()) {
             // 电平动作：按住即开、松手即关（不是上升沿）。
@@ -306,9 +311,44 @@ public final class RadarPowerInputs {
                 com.qkdream.firecontrolcompat.esm.EsmBarrage.release(operatorOf(controller, type));
             }
         } else if (pressed && !wasPressed) {
-            trigger(controller, type, via, action, key);
+            trigger(controller, type, via, action, key, matchVia);
         }
         return pressed;
+    }
+
+    /**
+     * 判据（20 tick 一行/每类）：{@code esm: act probe action=… type=… boundKey=… pressedKeys=[…] matched=…}。
+     *
+     * <p>把"槽里存的键名"与"客户端报上来的键名"摆在同一行 —— 全键盘那一槽存的是 {@code key_82}
+     * 这种原始键码名，而线控普通存的是 {@code keyUp} 这种键位名，两者不可能相等，这一行一眼看出。</p>
+     */
+    private static final Map<Object, Long> PROBE_AT = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void probe(StabilizerControllerBlockEntity controller,
+            RemoteControllerCompat.Type type, String key, boolean matched, String matchVia,
+            com.qkdream.firecontrolcompat.esm.BindAction action) {
+        try {
+            if (controller == null || action == null) {
+                return;
+            }
+            long now = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
+            Object id = controller.getBlockPos().asLong() + ":" + type + ":" + action.id();
+            Long last = PROBE_AT.get(id);
+            // 60 tick 一行/每类：探针只用于确认"两套键名是否相等"，别把它变成新的日志源。
+            if (last != null && now - last < 60L) {
+                return;
+            }
+            PROBE_AT.put(id, now);
+            com.qkdream.firecontrolcompat.esm.EsmHoldState.Owner owner =
+                    com.qkdream.firecontrolcompat.esm.EsmHoldState.owner(controller, type);
+            java.util.Set<String> pressedKeys = owner.player() == null ? java.util.Set.of()
+                    : com.qkdream.firecontrolcompat.esm.EsmHoldState.of(owner.player().getUUID());
+            FireControlCompat.LOGGER.info(
+                    "esm: act probe action={} type={} boundKey={} pressedKeys={} matched={} via={}",
+                    action.id(), type, key, pressedKeys, matched, matchVia == null ? "none" : matchVia);
+        } catch (Throwable ignored) {
+            // 一行判据不影响触发
+        }
     }
 
     /** 无线红石收到一个脉冲（频点绑定的是哪一个动作，就触发哪一个）。 */
@@ -318,7 +358,7 @@ public final class RadarPowerInputs {
             com.qkdream.firecontrolcompat.esm.EsmBarrage.hold(operatorOf(controller, null), VIA_WIRELESS);
             return;
         }
-        trigger(controller, null, VIA_WIRELESS, action, "");
+        trigger(controller, null, VIA_WIRELESS, action, "", null);
     }
 
     /**
@@ -329,7 +369,7 @@ public final class RadarPowerInputs {
      */
     private static void trigger(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String via,
-            com.qkdream.firecontrolcompat.esm.BindAction action, String key) {
+            com.qkdream.firecontrolcompat.esm.BindAction action, String key, String matchVia) {
         try {
             ServerPlayer operator = operatorOf(controller, type);
             com.qkdream.firecontrolcompat.esm.BindAction wanted = action == null
@@ -357,24 +397,28 @@ public final class RadarPowerInputs {
                     }
                 }
                 case ESM_DECEIVE -> {
-                    // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达）。
-                    String reason = esmReason(controller, operator, true);
+                    // 判据：为什么这次干扰能/不能起效，一眼看出原因（操作手/吊舱/雷达/键名来源）。
+                    String reason = matchVia == null ? "no-key" : esmReason(controller, operator, true);
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmJamming
                                     .deceive(operator, controller);
                     FireControlCompat.LOGGER.info(
-                            "esm: act action=deceive controller={} allowed={} reason={} via={}",
-                            posOf(controller), ok,
-                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason), via);
+                            "esm: act action=deceive type={} key={} controller={} allowed={} "
+                                    + "reason={} via={} channel={}",
+                            type, key == null || key.isBlank() ? "-" : key, posOf(controller), ok,
+                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason),
+                            matchVia == null ? "none" : matchVia, via);
                 }
                 case ESM_BARRAGE -> {
-                    String reason = esmReason(controller, operator, false);
+                    String reason = matchVia == null ? "no-key" : esmReason(controller, operator, false);
                     boolean ok = "ok".equals(reason)
                             && com.qkdream.firecontrolcompat.esm.EsmBarrage.toggle(operator, via);
                     FireControlCompat.LOGGER.info(
-                            "esm: act action=barrage controller={} allowed={} reason={} via={}",
-                            posOf(controller), ok,
-                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason), via);
+                            "esm: act action=barrage type={} key={} controller={} allowed={} "
+                                    + "reason={} via={} channel={}",
+                            type, key == null || key.isBlank() ? "-" : key, posOf(controller), ok,
+                            ok ? "ok" : ("ok".equals(reason) ? "denied-by-action" : reason),
+                            matchVia == null ? "none" : matchVia, via);
                 }
                 default -> {
                 }

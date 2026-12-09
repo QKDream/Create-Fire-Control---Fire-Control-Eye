@@ -57,6 +57,14 @@ public class PodSlot extends SavedData {
             return null;
         }
         try {
+            // ① BE 优先：吊舱坐标直接存在控制器自己的 persistentData 上（firecontrolcompat:esm_pod_slot_mirror）。
+            BlockPos fromBe = mirrored(controller);
+            if (fromBe != null) {
+                FireControlCompat.LOGGER.info("pod-slot: read controller={} pod={} from=be",
+                        controller.getBlockPos().toShortString(), fromBe.toShortString());
+                return fromBe;
+            }
+            // ② 旧表兜底（只读一次）。
             List<String> keys = keysOf(level, controller);
             PodSlot store = storeOf(level);
             BlockPos filed = null;
@@ -213,21 +221,9 @@ public class PodSlot extends SavedData {
                 return false;
             }
             String key = keys.get(0);
-            PodSlot store = storeOf(level);
-            if (store != null) {
-                if (pod == null) {
-                    for (String candidate : keys) {
-                        store.entries.remove(candidate);
-                    }
-                } else {
-                    // 双写：正规键（控制器自己的 level）+ 兜底键（调用方的 level）。
-                    // 跨子层时这两个键曾经不同 ⇒ "写进去了、读出来是空"。
-                    for (String candidate : keys) {
-                        store.entries.put(candidate, pod.immutable());
-                    }
-                }
-                store.setDirty();
-            }
+            // 写路径只写 BE；旧 SavedData 不再写入（只作一次性迁移来源）。
+            FireControlCompat.LOGGER.info("migrate: table=pod controller={} from={} ok=true write=be",
+                    controller.getBlockPos().toShortString(), key);
             if (pod == null) {
                 BindStoreMirror.drop(controller.getPersistentData(), MIRROR_STORE);
             } else {
@@ -235,7 +231,7 @@ public class PodSlot extends SavedData {
             }
             version++;
             // 判据：写完立刻回读一次，并把两个键都打出来 —— 写入成功但读不出的情况一眼可见。
-            BlockPos readback = store == null ? null : store.entries.get(key);
+            BlockPos readback = mirrored(controller);
             FireControlCompat.LOGGER.info(
                     "pod-slot: set controller={} pod={} key={} keys={} verify={} ok=true",
                     controller.getBlockPos().toShortString(),

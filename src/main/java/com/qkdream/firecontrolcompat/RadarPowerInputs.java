@@ -304,10 +304,8 @@ public final class RadarPowerInputs {
             if (lastRead == null || now - lastRead >= 1200L) {
                 READ_AT.put(readKey, now);
                 FireControlCompat.LOGGER.info(
-                        "esm: act read controller={} owner={} action={} name={} configured={}",
-                        posOf(controller),
-                        RadarPowerBind.identityOf(level, controller),
-                        action.id(), action.name(), input.configured());
+                        "esm: act read controller={} action={} name={} configured={}",
+                        posOf(controller), action.id(), action.name(), input.configured());
             }
         } catch (Throwable ignored) {
             // 一行判据不影响求值

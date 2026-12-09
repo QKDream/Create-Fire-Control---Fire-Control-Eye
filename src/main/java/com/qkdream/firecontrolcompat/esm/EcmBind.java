@@ -192,6 +192,15 @@ public class EcmBind extends SavedData {
             return EcmInput.EMPTY;
         }
         try {
+            // ① BE 优先：五槽直接存在控制器自己的 persistentData 上。
+            CompoundTag own = BindStoreMirror.copy(controller.getPersistentData(), MIRROR_STORE);
+            if (own != null) {
+                EcmInput fromBe = EcmInput.load(own);
+                if (fromBe.configured()) {
+                    return fromBe;
+                }
+            }
+            // ② 旧表兜底（只读一次）。
             EcmBind store = storeOf(level);
             if (store == null) {
                 return EcmInput.EMPTY;
@@ -242,20 +251,7 @@ public class EcmBind extends SavedData {
             }
             EcmInput current = of(level, controller);
             EcmInput next = current.with(slot, value);
-            EcmBind store = storeOf(level);
-            if (store != null) {
-                if (!next.configured()) {
-                    for (String key : keys) {
-                        store.entries.remove(key);
-                    }
-                } else {
-                    // 双写：正规键 + 兜底键。读的时候任一个命中都算，跨子层不会再"写进去读不出来"。
-                    for (String key : keys) {
-                        store.entries.put(key, next);
-                    }
-                }
-                store.setDirty();
-            }
+            // 写路径只写 BE；旧 SavedData 不再写入（只作一次性迁移来源）。
             if (!next.configured()) {
                 BindStoreMirror.drop(controller.getPersistentData(), MIRROR_STORE);
             } else {

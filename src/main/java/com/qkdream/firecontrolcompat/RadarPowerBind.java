@@ -173,13 +173,44 @@ public final class RadarPowerBind extends SavedData {
             return plain();
         }
         try {
+            // ① BE 优先：数据直接挂在控制器自己的 persistentData 上（随结构/子层/存档走，没有身份键）。
+            Input fromBe = mirrored(controller, wanted);
+            if (fromBe != null && fromBe.configured()) {
+                return fromBe;
+            }
+            // ② 旧表兜底（只读一次）：命中就写回 BE 并留迁移日志。
             java.util.List<String> keys = keysOf(level, controller);
             for (String key : keys) {
                 Input filed = table(level, key).get(wanted);
                 if (filed != null) {
-                    if (!hasMirror(controller, wanted) && mirror(controller, wanted, filed)) {
+                    boolean migrated = !hasMirror(controller, wanted)
+                            && mirror(controller, wanted, filed);
+                    if (migrated) {
                         BindStoreMirror.logMigrateFromTable(BindStoreMirror.storeOf(wanted), 1);
                     }
+                    // 迁移成功 ⇒ 旧表那一条删掉（只保留 BE 一份，判据里不再出现 s:/p: 键）。
+                    if (migrated) {
+                        try {
+                            RadarPowerBind legacy = storeOf(level);
+                            if (legacy != null) {
+                                java.util.Map<com.qkdream.firecontrolcompat.esm.BindAction, Input> perKey =
+                                        legacy.entries.get(key);
+                                if (perKey != null) {
+                                    perKey.remove(wanted);
+                                    if (perKey.isEmpty()) {
+                                        legacy.entries.remove(key);
+                                    }
+                                    legacy.setDirty();
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // 清不掉不影响读取
+                        }
+                    }
+                    FireControlCompat.LOGGER.info(
+                            "migrate: table=radar controller={} from={} ok={}",
+                            controller.getBlockPos().toShortString(), key, migrated
+                                    || hasMirror(controller, wanted));
                     return filed;
                 }
             }
@@ -459,10 +490,7 @@ public final class RadarPowerBind extends SavedData {
             java.util.List<String> keys = keysOf(level, controller);
             String key = keys.isEmpty() ? RadarNameStore.keyOf(level, controller) : keys.get(0);
             Input updated = change.apply(of(level, controller, wanted));
-            // 双写：正规键（控制器 level）+ 兜底键（玩家 level），读侧任一个命中都算。
-            for (String candidate : keys.isEmpty() ? java.util.List.of(key) : keys) {
-                store.entries.computeIfAbsent(candidate, unused -> new HashMap<>()).put(wanted, updated);
-            }
+            // 写路径只写 BE（mirror 在下面）；旧表不再写，避免两套并存。
             // 同时写到计算机自己身上（按动作分键），蓝图复制才带得走。
             mirror(controller, wanted, updated);
             store.setDirty();

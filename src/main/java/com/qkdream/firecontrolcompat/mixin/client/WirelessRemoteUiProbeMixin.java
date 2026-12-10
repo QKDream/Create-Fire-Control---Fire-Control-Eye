@@ -55,6 +55,24 @@ public abstract class WirelessRemoteUiProbeMixin {
         }
     }
 
+    private static long firecontrolcompat$lastRequest;
+
+    /** 打开上游遥控器界面时请求一次绑定回显（否则客户端镜像永远是空的）。 */
+    @Inject(method = "init()V", at = @At("RETURN"), require = 0)
+    private void firecontrolcompat$requestBindings(CallbackInfo ci) {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - firecontrolcompat$lastRequest < 500L) {
+                return;
+            }
+            firecontrolcompat$lastRequest = now;
+            net.neoforged.neoforge.network.PacketDistributor.sendToServer(
+                    new com.qkdream.firecontrolcompat.network.EsmBindRefreshPayload());
+        } catch (Throwable ignored) {
+            // 请求失败只影响占用显示
+        }
+    }
+
     /** 上游那行说明文字里追加"已被占用"——沿用上游自己的文字列表，不新增控件。 */
     @Inject(method = "inputDetails(Ljava/lang/String;)Ljava/util/List;", at = @At("RETURN"),
             require = 0)

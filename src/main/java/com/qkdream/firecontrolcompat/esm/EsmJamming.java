@@ -218,17 +218,33 @@ public final class EsmJamming {
                         victim.getBlockPos().toShortString());
                 continue;
             }
-            Vec3 targetCentre = target.center() == null ? fallbackCentre : target.center();
-            // 基准 = 被遮蔽目标的实际位置，再按"控制器子层 → 世界"的位移投影（Sable 结构）。
-            Vec3 centre = targetCentre;
+            // 基准 = 干扰平台（触发动作的那台控制器所在的结构/载具），不是玩家位置。
+            // 取法：① Sable 子层世界中心 ② 玩家所在载具 ③ 控制器方块中心。
+            Vec3 centre = null;
+            String baseSource = "controller";
             try {
                 Vec3 anchor = com.qkdream.firecontrolcompat.SubLevelPositions
-                        .worldCenter(victim.getLevel(), victim.getBlockPos());
+                        .worldCenter(operator.getLevel(), operator.getBlockPos());
                 if (anchor != null) {
-                    centre = targetCentre.add(anchor.subtract(Vec3.atCenterOf(victim.getBlockPos())));
+                    centre = anchor;
+                    baseSource = "sublevel";
                 }
             } catch (Throwable ignored) {
-                centre = targetCentre;
+                centre = null;
+            }
+            if (centre == null) {
+                try {
+                    if (player.getVehicle() != null) {
+                        centre = player.getVehicle().position();
+                        baseSource = "vehicle";
+                    }
+                } catch (Throwable ignored) {
+                    centre = null;
+                }
+            }
+            if (centre == null) {
+                centre = Vec3.atCenterOf(operator.getBlockPos());
+                baseSource = "controller";
             }
             Vec3 velocity = target.velocity() == null ? fallbackVelocity : target.velocity();
             Deception deception = new Deception(owner, victim.getBlockPos().immutable(),
@@ -239,8 +255,9 @@ public final class EsmJamming {
             count++;
             try {
                 FireControlCompat.LOGGER.info(
-                        "esm: deceive base target={} player={} world={}",
-                        fmt(targetCentre), fmt(player.position()), fmt(centre));
+                        "esm: deceive base source={} pos={} controller={}",
+                        baseSource, fmt(centre),
+                        operator.getBlockPos().toShortString());
             } catch (Throwable ignored) {
                 // 判据失败不影响注入
             }

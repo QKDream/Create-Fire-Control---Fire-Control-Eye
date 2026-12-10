@@ -184,6 +184,7 @@ public final class FireControlCompat {
 
         // ESM 状态（S2C：HUD 那一行）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmStatusPayload::register);
+        modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmBindRefreshPayload::register);
 
         // 动作维度的绑定写入（设置页「电子战」区与 /firecontrolcompat bind 共用）。
         modEventBus.addListener(com.qkdream.firecontrolcompat.network.EsmBindPayload::register);

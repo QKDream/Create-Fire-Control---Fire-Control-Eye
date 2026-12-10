@@ -44,7 +44,7 @@ public final class EsmJamming {
     public static final int FAKE_COUNT = 6;
 
     /** 假目标在本机周围的最大偏移，格。 */
-    public static final double SPREAD = 32.0D;   // 假目标离本体约 15~23 格（用户要求拉开）
+    public static final double SPREAD = 40.0D;   // 假目标离本体约 15~23 格（用户要求拉开）
 
     /** 欺骗持续 tick（40 s）。 */
     public static final int DECEIVE_TICKS = 800;
@@ -221,23 +221,25 @@ public final class EsmJamming {
             Vec3 centre = target.center() == null ? fallbackCentre : target.center();
             Vec3 velocity = target.velocity() == null ? fallbackVelocity : target.velocity();
             Deception deception = new Deception(owner, victim.getBlockPos().immutable(),
-                    now + DECEIVE_TICKS, now + DECEIVE_TICKS + COOLDOWN_TICKS,
+                    now + DECEIVE_TICKS, now + COOLDOWN_TICKS,
                     centre, velocity, seed, target.subLevelId(), target.bounds(),
                     target.memberIds(), target.missile());
             ACTIVE.put(deception.victim(), deception);
             count++;
             FireControlCompat.LOGGER.info(
-                    "esm: deceive victim={} iff={} hide={} fakes={} spread={} ticks={}",
+                    "esm: deceive victim={} iff={} hide={} fakes={} spread={} radius={}~{} ticks={}",
                     deception.victim().toShortString(), iff,
                     deception.targetId() == null ? "none" : deception.targetId(),
-                    FAKE_COUNT, (int) SPREAD, DECEIVE_TICKS);
+                    FAKE_COUNT, (int) SPREAD, (int) (SPREAD * 0.45D), (int) SPREAD,
+                    DECEIVE_TICKS);
         }
         if (count == 0) {
             FireControlCompat.LOGGER.info("esm: block reason=no-threat player={}", owner);
             FireControlCompat.LOGGER.info("esm: deceive deny reason=no-target player={}", owner);
             return false;
         }
-        COOLDOWN.put(owner, now + DECEIVE_TICKS + COOLDOWN_TICKS);
+        // 冷却只由 COOLDOWN_TICKS 决定（0 = 没有冷却）；欺骗持续期本身不算冷却。
+        COOLDOWN.put(owner, now + COOLDOWN_TICKS);
         return true;
     }
 

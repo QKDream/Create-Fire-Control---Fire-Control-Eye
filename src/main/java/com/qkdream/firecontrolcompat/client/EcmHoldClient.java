@@ -48,8 +48,8 @@ public final class EcmHoldClient {
     private static final int KEY_TO = 348;
 
     /** 两套名字。 */
-    private record Sets(Set<String> pressed, Set<String> raw) {
-        static final Sets EMPTY = new Sets(Set.of(), Set.of());
+    private record Sets(Set<String> pressed, Set<String> raw, java.util.List<Integer> codes) {
+        static final Sets EMPTY = new Sets(Set.of(), Set.of(), java.util.List.of());
     }
 
     private static Sets last = Sets.EMPTY;
@@ -74,6 +74,15 @@ public final class EcmHoldClient {
             Sets sets = screenOpen ? Sets.EMPTY : collect(minecraft);
             long now = minecraft.level.getGameTime();
             boolean changed = !sets.equals(last) || screenOpen != lastScreenOpen;
+        if (changed && (!sets.raw().isEmpty() || !sets.codes().isEmpty())) {
+            try {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                        "ecm: hold raw={} codes={} count={}", sets.raw(), sets.codes(),
+                        sets.codes().size());
+            } catch (Throwable ignored) {
+                // 判据失败不影响上报
+            }
+        }
             boolean empty = sets.pressed().isEmpty() && sets.raw().isEmpty();
             boolean keepAlive = !empty
                     && (lastSentTick < 0L || now - lastSentTick >= KEEPALIVE_TICKS);
@@ -95,6 +104,7 @@ public final class EcmHoldClient {
     private static Sets collect(Minecraft minecraft) {
         Set<String> pressed = new LinkedHashSet<>();
         Set<String> raw = new LinkedHashSet<>();
+        java.util.List<Integer> codes = new java.util.ArrayList<>();
         for (RemoteControllerCompat.Type type : new RemoteControllerCompat.Type[] {
                 RemoteControllerCompat.Type.NORMAL,
                 RemoteControllerCompat.Type.ADVANCED,
@@ -112,7 +122,7 @@ public final class EcmHoldClient {
         try {
             window = minecraft.getWindow().getWindow();
         } catch (Throwable ignored) {
-            return new Sets(pressed, raw);
+            return new Sets(pressed, raw, java.util.List.of());
         }
         for (int code = KEY_FROM; code <= KEY_TO; code++) {
             boolean down;
@@ -124,6 +134,7 @@ public final class EcmHoldClient {
             if (!down) {
                 continue;
             }
+            codes.add(code);
             // 普通键名（keyUp 这种）算 "signal" 一路；原始键码名（key_82 这种）算 "raw" 一路。
             try {
                 String normal = ControllerKeyMappingCompat.signalForKeyboardKey(
@@ -146,7 +157,7 @@ public final class EcmHoldClient {
         }
         // 原始键码名不该同时算进 "signal"：否则 via 会报错。
         pressed.removeAll(raw);
-        return new Sets(pressed, raw);
+        return new Sets(pressed, raw, codes);
     }
 
     private static void send(Sets sets) {

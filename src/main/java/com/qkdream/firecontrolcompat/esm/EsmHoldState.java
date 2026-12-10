@@ -406,6 +406,13 @@ public final class EsmHoldState {
                 return null;
             }
             String via = pressedVia(owner.player(), key);
+            // 槽类型与名字体系严格对应：WIRELESS 只认 raw（key_XX），线控两类只认 pressed（keyUp）。
+            if (via != null) {
+                boolean wirelessSlot = type == RemoteControllerCompat.Type.WIRELESS;
+                if (wirelessSlot != "raw".equals(via)) {
+                    via = null;
+                }
+            }
             if (via != null) {
                 logKeep(controller, owner, type);
             }

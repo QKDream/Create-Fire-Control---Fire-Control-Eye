@@ -1784,6 +1784,34 @@ public class FireControlEyeSettingsScreen extends Screen {
             this.compat$sonarMessage("message.firecontrolcompat.select_key_unbound");
             return true;
         }
+        // 抓键证据：这一行直接回答"全键盘行写进去的到底是不是 key_XX 形式"。
+        try {
+            String normalName = null;
+            String wirelessName = null;
+            try {
+                normalName = ControllerKeyMappingCompat.signalForKeyboardKey(
+                        RemoteControllerCompat.Type.NORMAL, keyCode, scanCode);
+            } catch (Throwable ignored) {
+                normalName = null;
+            }
+            try {
+                wirelessName = ControllerKeyMappingCompat.signalForKeyboardKey(
+                        RemoteControllerCompat.Type.WIRELESS, keyCode, scanCode);
+            } catch (Throwable ignored) {
+                wirelessName = null;
+            }
+            int slot = type == RemoteControllerCompat.Type.WIRELESS
+                    ? com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_FULL_KEYBOARD
+                    : type == RemoteControllerCompat.Type.ADVANCED
+                            ? com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELINE_ADVANCED
+                            : com.qkdream.firecontrolcompat.network.EsmBindPayload.SLOT_WIRELINE_NORMAL;
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "esm: capture action={} row={} rawCode={} normalName={} wirelessName={} "
+                            + "willWrite={} value={}",
+                    action.id(), type, keyCode, normalName, wirelessName, slot, signal);
+        } catch (Throwable ignored) {
+            // 判据失败不影响写入
+        }
         this.compat$sendEsmKey(action, type, signal);
         this.compat$sonarMessage("message.firecontrolcompat.select_bound");
         return true;

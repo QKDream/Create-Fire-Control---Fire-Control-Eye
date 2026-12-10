@@ -179,6 +179,23 @@ public abstract class ControllerRadarScanMixin {
         }
         firecontrolcompat$contactDump(self, out);
         firecontrolcompat$lockDump(self, out);
+        // 这条列表就是 RadarSessionPayload.contacts 的来源：假目标必须在里面。
+        try {
+            int fakes = 0;
+            for (StabilizerControllerBlockEntity.RadarContact contact : out) {
+                if (contact != null && contact.subLevelId() != null
+                        && (contact.subLevelId().getLeastSignificantBits() >>> 32) == 0x45534D44L) {
+                    fakes++;
+                }
+            }
+            if (fakes > 0 && firecontrolcompat$statDue("deceive-payload", self)) {
+                FireControlCompat.LOGGER.info(
+                        "esm: deceive sync controller={} payload={} fakes={}",
+                        self.getBlockPos().toShortString(), out.size(), fakes);
+            }
+        } catch (Throwable ignored) {
+            // 判据失败不影响接触
+        }
         return List.copyOf(out);
     }
 

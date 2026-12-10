@@ -50,7 +50,7 @@ public final class EsmJamming {
     public static final int DECEIVE_TICKS = 800;
 
     /** 冷却 tick（60 s）。 */
-    public static final int COOLDOWN_TICKS = 1200;
+    public static final int COOLDOWN_TICKS = 0;
 
     /** 每个状态的记录：谁、对哪台雷达、什么时候结束。 */
     private record Deception(UUID owner, BlockPos victim, long until, long cooldownUntil,
@@ -148,47 +148,29 @@ public final class EsmJamming {
     }
 
     /**
-     * 开启一次欺骗干扰。
+     * 开一次欺骗干扰：在敌方雷达上遮蔽真目标并补 {@link #FAKE_COUNT} 个假目标。
      *
-     * @return {@code true} 表示真的开启了；否则原因已写在日志里
+     * <p>冷却已关闭（{@link #COOLDOWN_TICKS}=0）；busy 检查也已放开，800 tick 内可重复施展，
+     * 后一次覆盖前一次。</p>
      */
+    /** 控制台/命令入口：自动取玩家正在操作的控制器。 */
     public static boolean deceive(ServerPlayer player) {
-        return deceive(player, null);
+        return deceive(player,
+                com.qkdream.firecontrolcompat.datalink.DatalinkNetwork.operatorController(player));
     }
 
-    /**
-     * 同 {@link #deceive(ServerPlayer)}，但<b>由谁触发就查哪台计算机</b>。
-     *
-     * <p>老签名只能从玩家反查控制器（{@code DatalinkNetwork.operatorController}），玩家坐在一台
-     * 没有被数据链认领的计算机上时永远反查不到 → 一路 {@code reason=no-jammer}。触发链手上本来
-     * 就有那台控制器，直接传进来即可。</p>
-     *
-     * @param from 触发这台动作的计算机；{@code null} 时退回老的反查路径
-     */
-    public static boolean deceive(ServerPlayer player,
-            com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity from) {
+    public static boolean deceive(ServerPlayer player, StabilizerControllerBlockEntity operator) {
         if (player == null || !(player.level() instanceof ServerLevel level)) {
             return false;
         }
         long now = level.getGameTime();
         UUID owner = player.getUUID();
-        // 硬件前提：这台计算机必须绑定了面包学的电子干扰吊舱。
-        com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity operator =
-                from != null ? from
-                        : com.qkdream.firecontrolcompat.datalink.DatalinkNetwork
-                                .operatorController(player);
-        FireControlCompat.LOGGER.info(
-                "esm-debug: deceive enter player={} controller={} bound={} threats={} cooldown={}",
-                owner, operator == null ? "-" : operator.getBlockPos().toShortString(),
-                operator != null && EsmJammer.bound(operator),
-                operator == null ? 0 : operator.getRadarContacts() == null ? 0 : operator.getRadarContacts().size(),
-                COOLDOWN.getOrDefault(owner, 0L));
+        purge(level, now);
         if (operator == null || !EsmJammer.bound(operator)) {
             FireControlCompat.LOGGER.info("esm: block reason=no-jammer player={}", owner);
             FireControlCompat.LOGGER.info("esm: deceive deny reason=no-jammer player={}", owner);
             return false;
         }
-        purge(level, now);
         Long until = COOLDOWN.get(owner);
         if (until != null && until > now) {
             FireControlCompat.LOGGER.info("esm: block reason=cooldown until={} left={}t",
@@ -197,15 +179,7 @@ public final class EsmJamming {
                     until - now);
             return false;
         }
-        for (Deception deception : ACTIVE.values()) {
-            if (deception.until() > now) {
-                FireControlCompat.LOGGER.info("esm: block reason=busy mode=deceive victim={}",
-                        deception.victim().toShortString());
-                    FireControlCompat.LOGGER.info("esm: deceive deny reason=busy victim={}",
-                            deception.victim().toShortString());
-                return false;
-            }
-        }
+        // busy 检查已放开：800 tick 内允许重复施展，后一次覆盖前一次。
         // 被照射：RWR 威胁表里要有指向本机、且能对上某一台雷达计算机的照射源。
         // 欺骗应当作用在**所有**正在照到我的雷达上（只挑一台的话，玩家坐在自己计算机前永远看不到）。
         java.util.List<StabilizerControllerBlockEntity> victims = illuminatedRadars(level, player);
@@ -524,6 +498,9 @@ public final class EsmJamming {
                 }
             }
             FireControlCompat.LOGGER.info(
+                    "esm: deceive sync controller={} contacts={} fakes={}",
+                    controller.getBlockPos().toShortString(), contacts.size(), added);
+            FireControlCompat.LOGGER.info(
                     "esm: deceive apply controller={} hide={} hidden={} fakes={} until={}",
                     controller.getBlockPos().toShortString(),
                     deception.targetId() == null ? "none" : deception.targetId(), hidden, added,
@@ -591,6 +568,61 @@ public final class EsmJamming {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 把欺骗假目标也写进<b>连接显示器</b>的接触表（A 路）。
+     *
+     * <p>显示器有自己的一套 {@code Contact} 记录，服务端扫描里的假目标不会自动流进去，
+     * 所以这里按"显示器范围内、且该雷达正被欺骗"逐条补 6 个假目标（id 与雷达路一致）。</p>
+     */
+    public static int applyDeceptionToDisplay(
+            com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity display,
+            java.util.List<com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity.Contact>
+                    contacts,
+            Vec3 origin, double range) {
+        int added = 0;
+        try {
+            if (display == null || contacts == null || ACTIVE.isEmpty() || origin == null) {
+                return 0;
+            }
+            long now = display.getLevel() == null ? 0L : display.getLevel().getGameTime();
+            for (Deception deception : ACTIVE.values()) {
+                if (deception == null || deception.until() <= now) {
+                    continue;
+                }
+                Vec3 centre = deception.centre() == null ? origin : deception.centre();
+                if (centre.distanceTo(origin) > range + SPREAD) {
+                    continue;
+                }
+                for (int index = 0; index < FAKE_COUNT; index++) {
+                    Vec3 at = centre.add(offsetFor(deception.seed(), index));
+                    net.minecraft.world.phys.AABB box = deception.bounds() == null
+                            ? new net.minecraft.world.phys.AABB(at.x - 1.5D, at.y - 1.5D, at.z - 1.5D,
+                                    at.x + 1.5D, at.y + 1.5D, at.z + 1.5D)
+                            : deception.bounds().move(at.subtract(centre));
+                    UUID id = fakeId(deception.seed(), index);
+                    try {
+                        contacts.add(new com.hooya.stabilizedturret.content.display
+                                .ConnectedDisplayBlockEntity.Contact(
+                                new com.hooya.stabilizedturret.content.display
+                                        .ConnectedDisplayBlockEntity.TargetKey(id, false),
+                                java.util.Set.of(id), at, deception.velocity(), box,
+                                at.distanceTo(origin), 0.0D, deception.missile()));
+                        added++;
+                    } catch (Throwable ignored) {
+                        // 构造器形状变化就跳过
+                    }
+                }
+            }
+            if (added > 0) {
+                FireControlCompat.LOGGER.info("esm: deceive sync display={} fakes={}",
+                        display.getBlockPos().toShortString(), added);
+            }
+        } catch (Throwable ignored) {
+            // 显示器注入失败不影响雷达路
+        }
+        return added;
     }
 
     /** 固定 seed ⇒ 40 s 内同一批偏移，位置不抖。 */

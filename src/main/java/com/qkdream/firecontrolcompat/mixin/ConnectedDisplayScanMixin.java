@@ -73,6 +73,13 @@ public abstract class ConnectedDisplayScanMixin {
         }
         CompatScanner.appendDisplayContacts(instance, found, this.invokeRadarOrigin(), this.radarRange, this.radarVelocity);
         CompatScanner.stripStealthCruiseContactsDisplay(level, found, this.invokeRadarOrigin());
+        // 欺骗干扰：把假目标补进显示器的接触表（A 路），判据 esm: deceive sync display=… fakes=…
+        try {
+            com.qkdream.firecontrolcompat.esm.EsmJamming.applyDeceptionToDisplay(
+                    instance, found, this.invokeRadarOrigin(), this.radarRange);
+        } catch (Throwable ignored) {
+            // 显示器注入失败不影响其它接触
+        }
         // 低空盲区（模拟地球曲率）：显示器也是雷达，同一道曲率判定，同样在接触全部生成之后、
         // 写进接触表之前。地形遮挡是另一条链路（appendDisplayContacts 末尾的
         // stripTerrainBlockedDisplay），两者互不合并。

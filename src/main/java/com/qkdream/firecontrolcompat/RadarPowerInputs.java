@@ -441,6 +441,8 @@ public final class RadarPowerInputs {
                 com.qkdream.firecontrolcompat.esm.EsmBarrage.release(operatorOf(controller, type));
             }
         } else if (pressed && !wasPressed) {
+            LAST_MATCH.put(controller.getBlockPos().asLong() + ":" + action.id(),
+                    "key=" + key + " via=" + matchVia + " pressed=" + pressed);
             trigger(controller, type, via, action, key, matchVia);
         }
         return pressed;
@@ -453,6 +455,10 @@ public final class RadarPowerInputs {
      * 杩欑鍘熷閿爜鍚嶏紝鑰岀嚎鎺ф櫘閫氬瓨鐨勬槸 {@code keyUp} 杩欑閿綅鍚嶏紝涓よ€呬笉鍙兘鐩哥瓑锛岃繖涓€琛屼竴鐪肩湅鍑恒€?/p>
      */
     private static final Map<Object, Long> PROBE_AT = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 触发那一刻真正用的键/通道（probe 与 dispatch 同源的证据）。 */
+    private static final java.util.Map<String, String> LAST_MATCH =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private static void probe(StabilizerControllerBlockEntity controller,
             RemoteControllerCompat.Type type, String key, boolean matched, String matchVia,
@@ -488,6 +494,8 @@ public final class RadarPowerInputs {
                     com.qkdream.firecontrolcompat.esm.EsmHoldState.ownerHolding(controller, type, key);
             java.util.Set<String> pressedKeys = new java.util.LinkedHashSet<>(snapshot.pressed());
             pressedKeys.addAll(snapshot.raw());
+            // 与 dispatch 同源：触发那一刻真正用的键/通道（由 trigger 调用点写入）。
+            String trigger = LAST_MATCH.get(controller.getBlockPos().asLong() + ":" + action.id());
             // 与 dispatch 同源：按"控制器 + 键"反向查谁按着（触发用的就是这条数据）。
             try {
                 for (net.minecraft.server.level.ServerPlayer presser
@@ -512,6 +520,10 @@ public final class RadarPowerInputs {
                     holder.player() == null ? "-"
                             : holder.player().getUUID().toString().substring(0, 8),
                     matched, matchVia == null ? "none" : matchVia);
+            if (trigger != null) {
+                FireControlCompat.LOGGER.info("esm: act probe-trigger action={} {}", action.id(),
+                        trigger);
+            }
         } catch (Throwable ignored) {
             // 涓€琛屽垽鎹笉褰卞搷瑙﹀彂
         }

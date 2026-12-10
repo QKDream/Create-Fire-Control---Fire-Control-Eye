@@ -244,6 +244,30 @@ public final class RadarPowerInputs {
             DUMP_AT.put("dump", now);
             RadarPowerBind.dump(level,
                     line -> FireControlCompat.LOGGER.info("esm: act dump {}", line));
+            // 反向索引：每个键被哪个动作的哪个槽占用（抓键冲突判据）。
+            java.util.Map<String, String> keymap = new java.util.TreeMap<>();
+            for (com.qkdream.firecontrolcompat.esm.BindAction action
+                    : com.qkdream.firecontrolcompat.esm.BindAction.values()) {
+                for (StabilizerControllerBlockEntity controller
+                        : ControllerTracker.loadedControllers()) {
+                    RadarPowerBind.Input input = RadarPowerBind.mirrored(controller, action);
+                    if (input == null) {
+                        continue;
+                    }
+                    if (!input.normalKey().isEmpty()) {
+                        keymap.put(input.normalKey(), action.id() + ":normal");
+                    }
+                    if (!input.advancedKey().isEmpty()) {
+                        keymap.put(input.advancedKey(), action.id() + ":advanced");
+                    }
+                    if (!input.wirelessKey().isEmpty()) {
+                        keymap.put(input.wirelessKey(), action.id() + ":wireless");
+                    }
+                }
+            }
+            if (!keymap.isEmpty()) {
+                FireControlCompat.LOGGER.info("esm: keymap dump {}", keymap);
+            }
         } catch (Throwable ignored) {
             // 转储失败不影响求值
         }

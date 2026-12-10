@@ -165,7 +165,8 @@
     "ClientHeadAimFallbackMixin",
     "SiloMissileChainMixin",
     "client.ClientRadarStateThreatMixin",
-    "client.ClientRadarStateContactsMixin"
+    "client.ClientRadarStateContactsMixin",
+    "client.WirelessRemoteUiProbeMixin"
   ],
   "server": [],
   "injectors": {

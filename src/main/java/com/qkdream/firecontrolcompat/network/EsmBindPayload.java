@@ -62,6 +62,43 @@ public record EsmBindPayload(BlockPos controllerPos, UUID controllerSubLevel, St
         registrar.playToServer(TYPE, STREAM_CODEC, EsmBindPayload::handleServer);
     }
 
+    /** 这个键是否已经绑在别的动作上；返回 {@code <action>:<slot>} 或 null。 */
+    private static String firecontrolcompat$conflict(ServerPlayer player, EsmBindPayload payload,
+            BindAction action) {
+        try {
+            if (payload.controllerPos == null || payload.key == null || payload.key.isBlank()) {
+                return null;
+            }
+            net.minecraft.world.level.block.entity.BlockEntity be =
+                    player.serverLevel().getBlockEntity(payload.controllerPos);
+            if (!(be instanceof com.hooya.stabilizedturret.content.controller
+                    .StabilizerControllerBlockEntity controller)) {
+                return null;
+            }
+            for (BindAction other : BindAction.values()) {
+                if (other == action) {
+                    continue;
+                }
+                RadarPowerBind.Input input = RadarPowerBind.mirrored(controller, other);
+                if (input == null) {
+                    continue;
+                }
+                if (payload.key.equals(input.normalKey())) {
+                    return other.id() + ":normal";
+                }
+                if (payload.key.equals(input.advancedKey())) {
+                    return other.id() + ":advanced";
+                }
+                if (payload.key.equals(input.wirelessKey())) {
+                    return other.id() + ":wireless";
+                }
+            }
+        } catch (Throwable ignored) {
+            // 查不到就当没冲突
+        }
+        return null;
+    }
+
     public static void handleServer(EsmBindPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {
@@ -70,6 +107,23 @@ public record EsmBindPayload(BlockPos controllerPos, UUID controllerSubLevel, St
             BindAction action = BindAction.of(payload.actionId);
             if (action == null) {
                 action = BindAction.RADAR_POWER;
+            }
+            // 键位占用检查：同一个键不允许同时挂到两个动作（无线红石槽是物品绑定，不参与）。
+            if (payload.slot == SLOT_WIRELINE_NORMAL || payload.slot == SLOT_WIRELINE_ADVANCED
+                    || payload.slot == SLOT_FULL_KEYBOARD) {
+                String conflict = firecontrolcompat$conflict(player, payload, action);
+                if (conflict != null) {
+                    FireControlCompat.LOGGER.info(
+                            "esm: capture conflict key={} action={} other={} rejected=true",
+                            payload.key, action.id(), conflict);
+                    FireControlCompat.LOGGER.info(
+                            "esm: bind-write action={} slot={} value={} controller={} ok=false",
+                            action.id(), payload.slot,
+                            payload.key == null || payload.key.isBlank() ? "-" : payload.key,
+                            payload.controllerPos == null ? "-"
+                                    : payload.controllerPos.toShortString());
+                    return;
+                }
             }
             boolean ok = false;
             try {

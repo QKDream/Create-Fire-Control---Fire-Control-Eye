@@ -1803,6 +1803,12 @@ public class FireControlEyeSettingsScreen extends Screen {
             }
             return true;
         }
+        try {
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "esm: capture consume key={} consumed=true screen=our-panel", keyCode);
+        } catch (Throwable ignored) {
+            // 判据失败不影响抓键
+        }
         String signal = null;
         try {
             signal = ControllerKeyMappingCompat.signalForKeyboardKey(type, keyCode, scanCode);
@@ -1994,6 +2000,12 @@ public class FireControlEyeSettingsScreen extends Screen {
             this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
             return true;
         }
+        try {
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "esm: capture consume key={} consumed=true screen=our-panel", keyCode);
+        } catch (Throwable ignored) {
+            // 判据失败不影响抓键
+        }
         String signal = null;
         try {
             signal = ControllerKeyMappingCompat.signalForKeyboardKey(type, keyCode, scanCode);
@@ -2042,6 +2054,12 @@ public class FireControlEyeSettingsScreen extends Screen {
             this.compat$sendSonarKey(type, "");
             this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
             return true;
+        }
+        try {
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "esm: capture consume key={} consumed=true screen=our-panel", keyCode);
+        } catch (Throwable ignored) {
+            // 判据失败不影响抓键
         }
         String signal = null;
         try {

@@ -218,7 +218,18 @@ public final class EsmJamming {
                         victim.getBlockPos().toShortString());
                 continue;
             }
-            Vec3 centre = target.center() == null ? fallbackCentre : target.center();
+            Vec3 targetCentre = target.center() == null ? fallbackCentre : target.center();
+            // 基准 = 被遮蔽目标的实际位置，再按"控制器子层 → 世界"的位移投影（Sable 结构）。
+            Vec3 centre = targetCentre;
+            try {
+                Vec3 anchor = com.qkdream.firecontrolcompat.SubLevelPositions
+                        .worldCenter(victim.getLevel(), victim.getBlockPos());
+                if (anchor != null) {
+                    centre = targetCentre.add(anchor.subtract(Vec3.atCenterOf(victim.getBlockPos())));
+                }
+            } catch (Throwable ignored) {
+                centre = targetCentre;
+            }
             Vec3 velocity = target.velocity() == null ? fallbackVelocity : target.velocity();
             Deception deception = new Deception(owner, victim.getBlockPos().immutable(),
                     now + DECEIVE_TICKS, now + COOLDOWN_TICKS,
@@ -226,6 +237,13 @@ public final class EsmJamming {
                     target.memberIds(), target.missile());
             ACTIVE.put(deception.victim(), deception);
             count++;
+            try {
+                FireControlCompat.LOGGER.info(
+                        "esm: deceive base target={} player={} world={}",
+                        fmt(targetCentre), fmt(player.position()), fmt(centre));
+            } catch (Throwable ignored) {
+                // 判据失败不影响注入
+            }
             FireControlCompat.LOGGER.info(
                     "esm: deceive victim={} iff={} hide={} fakes={} spread={} radius={}~{} ticks={}",
                     deception.victim().toShortString(), iff,
@@ -499,12 +517,16 @@ public final class EsmJamming {
                     added++;
                     try {
                         FireControlCompat.LOGGER.info(
-                                "esm: deceive fake i={} pos={} dy={}", index,
+                                "esm: deceive fake i={} base={} pos={} dy={} dist={}", index,
+                                fmt(deception.centre()),
                                 String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f",
                                         fake.center().x, fake.center().y, fake.center().z),
                                 String.format(java.util.Locale.ROOT, "%.2f",
                                         fake.center().y - (deception.centre() == null ? 0.0D
-                                                : deception.centre().y)));
+                                                : deception.centre().y)),
+                                String.format(java.util.Locale.ROOT, "%.1f",
+                                        deception.centre() == null ? -1.0D
+                                                : fake.center().distanceTo(deception.centre())));
                     } catch (Throwable ignored) {
                         // 判据失败不影响注入
                     }
@@ -636,6 +658,12 @@ public final class EsmJamming {
             // 显示器注入失败不影响雷达路
         }
         return added;
+    }
+
+    /** 三坐标一行（判据用）。 */
+    private static String fmt(Vec3 at) {
+        return at == null ? "none"
+                : String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f", at.x, at.y, at.z);
     }
 
     /** 固定 seed ⇒ 40 s 内同一批偏移，位置不抖。 */

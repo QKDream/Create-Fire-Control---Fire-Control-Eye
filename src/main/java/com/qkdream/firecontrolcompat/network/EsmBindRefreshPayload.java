@@ -42,6 +42,35 @@ public record EsmBindRefreshPayload() implements CustomPacketPayload {
         });
     }
 
+    /** 玩家附近最近的已加载控制器。 */
+    private static com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity
+            firecontrolcompat$nearest(ServerPlayer player, double radius) {
+        try {
+            com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity best = null;
+            double bestDistance = radius * radius;
+            for (com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity
+                    candidate : com.hooya.stabilizedturret.content.controller.ControllerTracker
+                            .loadedControllers()) {
+                if (candidate == null || candidate.isRemoved()) {
+                    continue;
+                }
+                net.minecraft.world.phys.Vec3 at = com.qkdream.firecontrolcompat.SubLevelPositions
+                        .worldCenter(candidate.getLevel(), candidate.getBlockPos());
+                if (at == null) {
+                    continue;
+                }
+                double distance = at.distanceToSqr(player.position());
+                if (distance <= bestDistance) {
+                    bestDistance = distance;
+                    best = candidate;
+                }
+            }
+            return best;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** 把三个动作的绑定全量回显（读控制器 BE，不写）。 */
     public static void refresh(ServerPlayer player) {
         int entries = 0;
@@ -49,7 +78,12 @@ public record EsmBindRefreshPayload() implements CustomPacketPayload {
             com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity controller =
                     com.qkdream.firecontrolcompat.datalink.DatalinkNetwork.operatorController(player);
             if (controller == null) {
-                FireControlCompat.LOGGER.info("esm: remote-ui sync player={} entries=0 reason=no-controller",
+                // 兜底：玩家身边 64 格内最近的那台（站着开遥控器界面时没有"操作中控制器"）。
+                controller = firecontrolcompat$nearest(player, 64.0D);
+            }
+            if (controller == null) {
+                FireControlCompat.LOGGER.info(
+                        "esm: remote-ui sync player={} controller=none entries=0",
                         player.getUUID().toString().substring(0, 8));
                 return;
             }
@@ -60,8 +94,9 @@ public record EsmBindRefreshPayload() implements CustomPacketPayload {
                 EsmBindPayload.sendSync(player, controller.getBlockPos(), sub, action);
                 entries++;
             }
-            FireControlCompat.LOGGER.info("esm: remote-ui sync player={} entries={}",
-                    player.getUUID().toString().substring(0, 8), entries);
+            FireControlCompat.LOGGER.info("esm: remote-ui sync player={} controller={} entries={}",
+                    player.getUUID().toString().substring(0, 8),
+                    controller.getBlockPos().toShortString(), entries);
         } catch (Throwable ignored) {
             // 回显失败只影响界面显示
         }

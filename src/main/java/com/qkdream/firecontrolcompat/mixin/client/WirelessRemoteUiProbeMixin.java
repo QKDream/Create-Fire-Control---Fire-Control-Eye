@@ -25,15 +25,49 @@ public abstract class WirelessRemoteUiProbeMixin {
 
     private static long firecontrolcompat$lastProbe;
 
-    /** 按键进入上游界面：记录它是否被消费（返回值 true=已被 UI 吃掉，不会传导到世界）。 */
-    @Inject(method = "keyPressed(III)Z", at = @At("HEAD"), require = 0)
-    private void firecontrolcompat$probeKey(int keyCode, int scanCode, int modifiers,
+    /**
+     * 按键进入上游界面：<b>真正消费</b>。
+     *
+     * <p>条件：处于抓键状态（{@code recording}）、或该键已被我们的某个动作占用。
+     * 两者都不满足时原样放行，避免破坏上游其它按键交互。</p>
+     */
+    @Inject(method = "keyPressed(III)Z", at = @At("HEAD"), require = 0, cancellable = true)
+    private void firecontrolcompat$blockKey(int keyCode, int scanCode, int modifiers,
             CallbackInfoReturnable<Boolean> info) {
         try {
+            boolean recording = this.firecontrolcompat$recording();
+            String name = null;
+            try {
+                name = com.hooya.stabilizedturret.client.ControllerKeyMappingCompat
+                        .signalForKeyboardKey(
+                                com.hooya.stabilizedturret.content.controller
+                                        .RemoteControllerCompat.Type.WIRELESS,
+                                keyCode, scanCode);
+            } catch (Throwable ignored) {
+                name = null;
+            }
+            String occupied = firecontrolcompat$occupied(name);
+            boolean block = recording || !"none".equals(occupied);
             FireControlCompat.LOGGER.info(
-                    "esm: remote-ui consume key={} consumed=true where=upstream-screen", keyCode);
+                    "esm: remote-ui consume key={} consumed={} blocked={} occupied={}",
+                    keyCode, block, block, occupied);
+            if (block) {
+                info.setReturnValue(true);
+            }
         } catch (Throwable ignored) {
-            // 探针失败不影响界面
+            // 拦截失败就放行
+        }
+    }
+
+    /** 上游是否处在抓键状态（字段 recording，javap 确认存在；反射读，不 @Shadow 第三方字段）。 */
+    private boolean firecontrolcompat$recording() {
+        try {
+            Object self = (Object) this;
+            java.lang.reflect.Field field = self.getClass().getDeclaredField("recording");
+            field.setAccessible(true);
+            return field.getBoolean(self);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

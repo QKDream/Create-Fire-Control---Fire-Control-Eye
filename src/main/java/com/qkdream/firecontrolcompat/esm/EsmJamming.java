@@ -534,8 +534,8 @@ public final class EsmJamming {
                     added++;
                     try {
                         FireControlCompat.LOGGER.info(
-                                "esm: deceive fake i={} base={} pos={} dy={} dist={}", index,
-                                fmt(deception.centre()),
+                                "esm: deceive fake i={} base={} pos={} dy={} dist={} size={} src={}",
+                                index, fmt(deception.centre()),
                                 String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f",
                                         fake.center().x, fake.center().y, fake.center().z),
                                 String.format(java.util.Locale.ROOT, "%.2f",
@@ -543,7 +543,9 @@ public final class EsmJamming {
                                                 : deception.centre().y)),
                                 String.format(java.util.Locale.ROOT, "%.1f",
                                         deception.centre() == null ? -1.0D
-                                                : fake.center().distanceTo(deception.centre())));
+                                                : fake.center().distanceTo(deception.centre())),
+                                sizeText(fake.bounds()),
+                                deception.bounds() == null ? "unit" : "target");
                     } catch (Throwable ignored) {
                         // 判据失败不影响注入
                     }
@@ -675,6 +677,13 @@ public final class EsmJamming {
             // 显示器注入失败不影响雷达路
         }
         return added;
+    }
+
+    /** 包围盒尺寸一行（判据用）。 */
+    private static String sizeText(net.minecraft.world.phys.AABB box) {
+        return box == null ? "none"
+                : String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f",
+                        box.getXsize(), box.getYsize(), box.getZsize());
     }
 
     /** 三坐标一行（判据用）。 */

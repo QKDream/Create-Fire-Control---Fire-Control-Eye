@@ -175,6 +175,7 @@ public final class EsmJamming {
         if (until != null && until > now) {
             FireControlCompat.LOGGER.info("esm: block reason=cooldown until={} left={}t",
                     until, until - now);
+            FireControlCompat.LOGGER.info("欺骗干扰冷却中：还剩 {} 秒", (until - now) / 20);
             FireControlCompat.LOGGER.info("esm: deceive deny reason=cooldown left={}t",
                     until - now);
             return false;
@@ -248,7 +249,7 @@ public final class EsmJamming {
             }
             Vec3 velocity = target.velocity() == null ? fallbackVelocity : target.velocity();
             Deception deception = new Deception(owner, victim.getBlockPos().immutable(),
-                    now + DECEIVE_TICKS, now + COOLDOWN_TICKS,
+                    now + EsmConfig.durationTicks(), now + EsmConfig.cooldownTicks(),
                     centre, velocity, seed, target.subLevelId(), target.bounds(),
                     target.memberIds(), target.missile());
             ACTIVE.put(deception.victim(), deception);
@@ -270,11 +271,14 @@ public final class EsmJamming {
         }
         if (count == 0) {
             FireControlCompat.LOGGER.info("esm: block reason=no-threat player={}", owner);
+            FireControlCompat.LOGGER.info("欺骗干扰失败：附近没有可欺骗的敌方雷达");
             FireControlCompat.LOGGER.info("esm: deceive deny reason=no-target player={}", owner);
             return false;
         }
-        // 冷却只由 COOLDOWN_TICKS 决定（0 = 没有冷却）；欺骗持续期本身不算冷却。
-        COOLDOWN.put(owner, now + COOLDOWN_TICKS);
+        FireControlCompat.LOGGER.info("欺骗干扰：已对 {} 台敌方雷达生效，假目标 {} 个，持续 {} 秒",
+                count, EsmConfig.fakeCount(), EsmConfig.durationTicks() / 20);
+        // 冷却只由配置项决定（0 = 没有冷却）；欺骗持续期本身不算冷却。
+        COOLDOWN.put(owner, now + EsmConfig.cooldownTicks());
         return true;
     }
 
@@ -527,7 +531,7 @@ public final class EsmJamming {
                 }
             }
             int added = 0;
-            for (int index = 0; index < FAKE_COUNT; index++) {
+            for (int index = 0; index < EsmConfig.fakeCount(); index++) {
                 StabilizerControllerBlockEntity.RadarContact fake = fakeFor(deception, index);
                 if (fake != null) {
                     contacts.add(fake);
@@ -649,7 +653,7 @@ public final class EsmJamming {
                 if (centre.distanceTo(origin) > range + SPREAD) {
                     continue;
                 }
-                for (int index = 0; index < FAKE_COUNT; index++) {
+                for (int index = 0; index < EsmConfig.fakeCount(); index++) {
                     Vec3 at = centre.add(offsetFor(deception.seed(), index));
                     net.minecraft.world.phys.AABB box = deception.bounds() == null
                             ? new net.minecraft.world.phys.AABB(at.x - 1.5D, at.y - 1.5D, at.z - 1.5D,
@@ -699,7 +703,8 @@ public final class EsmJamming {
         // 半径取 SPREAD 的 45%~100%，同一圈上相邻两点的弧长 > 两个目标包围盒的半宽。
         double step = Math.PI * 2.0D / Math.max(1, FAKE_COUNT);
         double angle = step * index + random.nextDouble() * step * 0.5;
-        double radius = SPREAD * 0.45D + random.nextDouble() * SPREAD * 0.55D;
+        double spread = EsmConfig.spread();
+        double radius = spread * 0.45D + random.nextDouble() * spread * 0.55D;
         // 只在水平面分布：高度与真目标一致，仅 ±2 格小抖动（之前三维随机导致假目标跑上地平线）。
         double height = random.nextDouble() * 4.0D - 2.0D;
         return new Vec3(Math.cos(angle) * radius, height, Math.sin(angle) * radius);

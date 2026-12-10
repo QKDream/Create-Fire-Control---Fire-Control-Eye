@@ -123,6 +123,8 @@ public final class EsmBarrage {
             STATES.put(key, new State(at, centre, false, channel));
         }
         cleaned = activeCount();
+        FireControlCompat.LOGGER.info("全屏阻塞：{}（半径 {}）", turnOn ? "已开启" : "已关闭",
+                (int) RADIUS);
         FireControlCompat.LOGGER.info("esm: barrage latch controller={} state={} via={}",
                 at == null ? "-" : at.toShortString(), turnOn ? "on" : "off", channel);
         return turnOn;

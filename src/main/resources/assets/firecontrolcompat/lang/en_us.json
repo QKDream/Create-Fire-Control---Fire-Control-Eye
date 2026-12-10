@@ -272,5 +272,6 @@
   "gui.firecontrolcompat.sub_esm_deceive": "▸ Deception",
   "gui.firecontrolcompat.sub_esm_barrage": "▸ Full-screen barrage",
   "gui.firecontrolcompat.ecm_row_wireless_a": "ECM wireless A: %s",
-  "gui.firecontrolcompat.ecm_row_wireless_b": "ECM wireless B: %s"
+  "gui.firecontrolcompat.ecm_row_wireless_b": "ECM wireless B: %s",
+  "message.firecontrolcompat.select_capture_begin": "Press a key... (ESC to cancel)"
 }

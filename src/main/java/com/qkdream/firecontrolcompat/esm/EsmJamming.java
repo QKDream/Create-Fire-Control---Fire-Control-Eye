@@ -497,6 +497,17 @@ public final class EsmJamming {
                 if (fake != null) {
                     contacts.add(fake);
                     added++;
+                    try {
+                        FireControlCompat.LOGGER.info(
+                                "esm: deceive fake i={} pos={} dy={}", index,
+                                String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f",
+                                        fake.center().x, fake.center().y, fake.center().z),
+                                String.format(java.util.Locale.ROOT, "%.2f",
+                                        fake.center().y - (deception.centre() == null ? 0.0D
+                                                : deception.centre().y)));
+                    } catch (Throwable ignored) {
+                        // 判据失败不影响注入
+                    }
                 }
             }
             FireControlCompat.LOGGER.info(
@@ -635,7 +646,8 @@ public final class EsmJamming {
         double step = Math.PI * 2.0D / Math.max(1, FAKE_COUNT);
         double angle = step * index + random.nextDouble() * step * 0.5;
         double radius = SPREAD * 0.45D + random.nextDouble() * SPREAD * 0.55D;
-        double height = random.nextDouble() * 6.0D - 1.0D;
+        // 只在水平面分布：高度与真目标一致，仅 ±2 格小抖动（之前三维随机导致假目标跑上地平线）。
+        double height = random.nextDouble() * 4.0D - 2.0D;
         return new Vec3(Math.cos(angle) * radius, height, Math.sin(angle) * radius);
     }
 

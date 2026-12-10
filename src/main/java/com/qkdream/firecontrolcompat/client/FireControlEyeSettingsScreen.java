@@ -1727,7 +1727,29 @@ public class FireControlEyeSettingsScreen extends Screen {
             this.compat$refreshSonarKeys();
         }
 
-        this.compat$refreshEsmKeys();    }
+        this.compat$refreshEsmKeys();
+        if (!same) {
+            try {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                        "esm: capture begin action={} row={}", action.id(), type);
+            } catch (Throwable ignored) {
+                // 判据失败不影响交互
+            }
+            this.compat$sonarMessage("message.firecontrolcompat.select_capture_begin");
+        }
+    }
+
+    /** 抓键成功/取消的提示音（原版 UI 点击音）。 */
+    private void compat$captureSound(float pitch) {
+        try {
+            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+            minecraft.getSoundManager().play(
+                    net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(
+                            net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK, pitch));
+        } catch (Throwable ignored) {
+            // 无声音不影响抓键
+        }
+    }
 
     /** 把手上那件物品登记成某个动作的一半频点（走 EsmBindPayload）。 */
     private void compat$bindEsmRedstone(com.qkdream.firecontrolcompat.esm.BindAction action,
@@ -1772,6 +1794,13 @@ public class FireControlEyeSettingsScreen extends Screen {
         if (keyCode == 256 || keyCode == 259 || keyCode == 261) {
             this.compat$sendEsmKey(action, type, "");
             this.compat$sonarMessage("message.firecontrolcompat.select_cleared");
+            this.compat$captureSound(0.6F);
+            try {
+                com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                        "esm: capture cancel action={} reason=esc", action.id());
+            } catch (Throwable ignored) {
+                // 判据失败不影响交互
+            }
             return true;
         }
         String signal = null;
@@ -1814,6 +1843,13 @@ public class FireControlEyeSettingsScreen extends Screen {
         }
         this.compat$sendEsmKey(action, type, signal);
         this.compat$sonarMessage("message.firecontrolcompat.select_bound");
+        this.compat$captureSound(1.0F);
+        try {
+            com.qkdream.firecontrolcompat.FireControlCompat.LOGGER.info(
+                    "esm: capture key rawCode={} value={} sound=ui.button.click", keyCode, signal);
+        } catch (Throwable ignored) {
+            // 判据失败不影响写入
+        }
         return true;
     }
 

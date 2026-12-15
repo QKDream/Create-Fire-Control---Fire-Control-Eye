@@ -1,30 +1,65 @@
 # 火控之眼 1.801 更新日志
 
-> 1.80 之后的过渡版本：版本号升到 1.801（`neoforge.mods.toml` / `build.ps1` / `_pack_jar.ps1` / `_deploy_160.ps1` 同步），
-> 产物为 `firecontrolcompat-1.801.jar`。协议与存档格式未改，可直接覆盖 1.80。
+**适用版本**：Minecraft 1.21.1 · NeoForge 21.1.230+（推荐 21.1.248）
+**版本**：1.801（`firecontrolcompat-1.801.jar`）
+**前置**：同 1.80（火控学 1.0.5.1 等，见 1.80 更新日志）
 
-## 炮射导弹爆炸威力下调
+> 1.80「电磁空间」之后的第一个小版本：调整了一处数值、接入了一个新玩法，修复了刚上线时的一个小问题，其余保持不变。
 
-`firecontrolcompat:atgm_mediumshell`（炮射导弹，`data/firecontrolcompat/munition_properties/projectiles/atgm_mediumshell.json`）：
+---
+
+## 一、炮射导弹的爆炸威力下调
+
+炮射导弹的爆炸明显变小了，穿甲和弹道不变：
 
 | 项目 | 1.80 | 1.801 |
 |---|---|---|
-| `entity_damage`（直击/爆炸伤害） | 45.0 | **15.0** |
-| `explosive_power`（爆炸半径） | 8.0 | **3.0** |
+| 爆炸伤害 | 45 | **15** |
+| 爆炸半径 | 8 格 | **3 格** |
 
-其余参数（穿深、金属射流 `jet_count`、初速、阻力）不变；`sfm_mediumshell` 与其它弹药未动。
+- 穿深、金属射流、初速、阻力都没有改动。
+- 只改了炮射导弹这一种弹；近炸引信弹和其它弹药、火炮、深弹不受影响。
 
-## Vestalihy 光电接收器接入火控计算机
+---
 
-- 手持 **光电接收器（Photoreceiver）** 右键点击火控计算机方块：绑定到该计算机（写入它自己的 `scope_pos` NBT），
-  聊天栏提示「光电接收器已绑定到火控计算机」，日志 `firecontrol-bound: receiver=<pos> controller=<pos> ok=true`。
-- 9M119（Vestalihy `InvarMProjectile`）带着这份绑定发射后，不再走 Vestalihy 自己的光电瞄准线，
-  而是按 **火控计算机当前的瞄准线**（`getMeasuredAimOrigin/Direction`）飞行；
-  子层中的弹先经 `SubLevelPositions` 投影到世界坐标再计算。
-- 日志判据：`firecontrol-bound: guide controller=<pos> receiver=<pos> shell=<id> speed=<…>`。
-- 没绑到计算机的光电接收器仍按 Vestalihy 原逻辑工作（可选瞄准/光电/指挥镜方块）。
+## 二、Vestalihy 光电接收器可以接进火控计算机了
 
-## 构建
+现在可以把 Vestalihy 的 **光电接收器（Photoreceiver）** 绑到火控计算机上，让 9M119 按火控计算机瞄的方向飞：
 
-- `Compilation OK! (794 classes)`，审计 `238 / 238 resolved`，`mixins.json` 首字节 `0x7B`。
-- 部署：`firecontrolcompat-1.801.jar`，sha16 以 `_pack_jar.ps1` 输出为准。
+### 怎么用
+```
+1. 手持光电接收器，右键点击火控计算机方块
+   → 聊天栏提示「光电接收器已绑定到火控计算机」
+2. 把这份光电接收器作为 9M119 的引信装上，正常发射
+3. 导弹不再按 Vestalihy 原来的光电瞄准线飞，
+   而是跟着【火控计算机当前的瞄准线】走 ——
+   你在火控计算机上瞄哪，9M119 就往哪飞
+```
+
+- 没有绑定到火控计算机的光电接收器，依然按 Vestalihy 原玩法工作（可绑原来的光电/指挥镜方块）。
+- 大炮版 9M119 与中炮版 9M119 都已支持。
+
+### 修复
+- 1.801 刚上线时，中炮版 9M119 的引导没有生效（只织入了大炮版）；
+  现在两个版本都已正确接入。
+
+---
+
+## 三、版本号与升级
+
+- 版本号已提升为 **1.801**，jar 文件名为 `firecontrolcompat-1.801.jar`。
+- 存档格式与网络协议与 1.80 一致，**可以直接覆盖升级**。
+- 升级后请**完整重启游戏**（只换 jar 不重启 = 旧版本还在运行）。
+- 1.80 → 1.801 需要同时与火控学 1.0.5.1 使用。
+
+---
+
+## 四、没有变化的部分
+
+- 数据链、电子战（ESM/ECM）、两种电子干扰、低空盲区、雷达开关、
+  重型防空导弹、锁定框、创造栏分节等 1.80 的内容全部保留，行为不变。
+- 欺骗干扰的可配置项（`config/firecontrolcompat-esm.txt`）仍然有效，默认值不变。
+
+---
+
+祝玩得开心。

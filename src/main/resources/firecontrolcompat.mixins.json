@@ -144,7 +144,9 @@
     "InputGroupInjectionMixin",
     "IffTransponderChannelMixin",
     "IffControllerBindingMixin",
-    "IffDisplayBindingMixin"
+    "IffDisplayBindingMixin",
+    "PhotoreceiverBindMixin",
+    "InvarMComputerGuidanceMixin"
   ],
   "client": [
     "RadarHudLockLabelMixin",

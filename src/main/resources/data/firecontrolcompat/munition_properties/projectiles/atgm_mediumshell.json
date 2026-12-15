@@ -1,5 +1,5 @@
 {
-  "entity_damage": 45.0,
+  "entity_damage": 15.0,
   "durability_mass": 6.0,
   "renders_invulnerable": false,
   "ignores_invulnerability": true,
@@ -14,7 +14,7 @@
   "added_recoil": 1.0,
   "jet_spread": 0.01,
   "jet_count": 60,
-  "explosive_power": 8.0,
+  "explosive_power": 3.0,
   "penetration": 4.0,
   "toughness": 1.0,
   "deflection": 0.75

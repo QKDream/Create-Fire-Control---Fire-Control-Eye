@@ -200,7 +200,9 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             "VestalihyMalytkaRoundMixin",
             "VestalihyMissileCompatMixin",
             "VestalihyGuidanceMixin",
-            "VestalihyMissileSonicMixin");
+            "VestalihyMissileSonicMixin",
+            "PhotoreceiverBindMixin",
+            "InvarMComputerGuidanceMixin");
 
     /**
      * A vanilla client class is not on a dedicated server at all, so these may

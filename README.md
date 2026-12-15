@@ -1,132 +1,81 @@
-# 火控之眼 1.80 ——「电磁空间」
+# Create Big Cannons: Autocannon Revolution
 
-**机械动力：先进火控：火控之眼 · Create: Fire Control - Fire Control Eye**
-*Electromagnetic Space*
-
-> 一块屏幕，一张由数据链织成的战场网，加上能把别人的网打瞎的电子战。
-> 这不是单纯的"多加几门炮"，而是把雷达、识别、干扰、导弹与炮术接成一个系统。
+机械动力火炮：机炮弹药革命 — an addon for [Create Big Cannons](https://github.com/Cannoneers-of-Create/CreateBigCannons) adding modern autocannon munitions.
 
 ---
 
-## 一、这是什么
+## 物品介绍 / Item Descriptions / Описание предметов
 
-**火控之眼**是 [Create: Fire Control](https://github.com/BaiCaiYu1123/Create-Fire-Control)（火控学）的扩展模组。
-
-它做三件事：
-
-1. **把火控学的设备连成网** —— 数据链让多台火控计算机与连接显示器互相共享雷达目标；
-2. **把电子战补上** —— 电子支援（ESM）、电子对抗（ECM）、干扰吊舱与雷达开关；
-3. **把火控学没覆盖的弹药与水下/水下延伸补全** —— 声呐、鱼雷、火箭深弹、红外反坦克弹的人在回路、重弹与超重弹的发射井等。
-
-如果你只用过原版火控学，本模组会让你**先看见、再决定打谁、然后才开火** —— 而不是开炮后看结果。
-
----
-
-## 二、1.80「电磁空间」有什么
-
-### 数据链：把设备连成一张网
-- **三种互联**：火控计算机 ↔ 火控计算机、计算机 ↔ 连接显示器、显示器 ↔ 显示器。
-- 手持 Create 扳手右键设备，再右键数据链节点即可绑定；潜行右键解绑；两台设备要同频段。
-- 显示器即使自己没绑节点，只要 4 格内有兄弟设备绑了，也能借它的共享。
-- 共享是**单向广播**：想让双方都看到，就两端都绑。
-
-### 电子战
-- **ESM 电子支援**：被动侦收周边辐射源，HUD 给出状态。
-- **ECM 电子对抗**：由**无线红石信号 / 遥控器**控制（和雷达开关同一套绑定），**不占用任何快捷键**；
-  状态只在**装了干扰吊舱后**才显示，不装就完全不占屏幕。
-- **干扰吊舱**：用扳手绑定（先点吊舱再点计算机，或反过来）；绑定后会被和火控学一样的框高亮。
-
-### 看得见才打得准
-- **敌我识别**：识别结果参与接触筛选，友军不会被误判。
-- **低空盲区**：远处贴地平线的目标会真的从雷达上消失（考虑曲率与雷达架高）。
-- **雷达开关**：雷达可单独开关，接无线红石/遥控器。
-
-### 打得更远、更狠
-- **重型 / 超重型防空导弹**：走火控学本体拦截弹链路 —— 垂直出井、5 马赫、80G 过载限制、**能跨未加载区块追击**。
-- **火箭深弹**：中口径火箭装填深弹，入水与深水起爆完整。
-- **半穿甲弹（中口径）**：穿透与后效介于穿甲与高爆之间。
-- **红外反坦克弹·人在回路**：发射后仍可引导；**锁定后可连发，未锁定时一次一发**。
-
-### 界面
-- 雷达锁定框改用火控学原生样式；信息分工：**距离 / 接近率 / 高度**由火控学显示，本模组只补 **敌我 / 型号 / 名称**，不重复。
-- 创造栏新增「数据链 / 电子战」分节（数据链天线、数据链吊舱、电子干扰吊舱）。
+| 物品 | 中文 | English | Русский |
+|------|------|---------|---------|
+| **APFSDS Round** | 尾翼稳定脱壳穿甲弹。动能长杆穿透，穿深 9，机炮最高穿甲弹头。 | Fin-stabilized discarding sabot. Kinetic long-rod penetrator, pen 9. Highest AP round. | Бронебойный оперённый подкалиберный снаряд. Кинетический сердечник, пробитие 9. |
+| **APHE Round** | 穿甲高爆弹。穿透后引爆，穿深 7，附带爆炸伤害。可装引信+灵魂火装置。 | Armor-piercing high-explosive. Penetrates then detonates, pen 7. Fuze + Soul Fire compatible. | Бронебойно-фугасный снаряд. Пробивает и взрывается, пробитие 7. |
+| **SAP Round** | 半穿甲弹。兼顾穿透与爆炸，穿深 6。可装引信+灵魂火装置。 | Semi-armor-piercing. Balanced pen (6) and explosive filler. Fuze + Soul Fire compatible. | Полубронебойный снаряд. Сбалансированное пробитие (6). |
+| **Shrapnel Round** | 榴霰弹。引爆释放 24 枚破片，散布 0.24，密集反人员。可装引信+灵魂火装置。 | Shrapnel shell. Releases 24 fragments on detonation, 0.24 spread, dense anti-personnel. | Шрапнельный снаряд. 24 поражающих элемента, разброс 0.24. |
+| **Thermite Round** | 铝热剂弹头。撞击方块挖掘+引燃周围。可装灵魂火装置。 | Thermite warhead. Destroys impact block and ignites surroundings. Soul Fire compatible. | Термитный снаряд. Разрушает блок при попадании и поджигает область. |
+| **Multi-Purpose Grenade** | 多用途榴弹。继承 CBC 现代战争的 HEAT 破甲行为：小型金属射流+爆炸，规模与穿甲（1）均小于原版 HEAT。可装引信/灵魂火装置。 | Multi-purpose HEAT grenade. Inherits CBC Modern Warfare HEAT behavior: small shaped-charge jet + explosion, smaller scale and penetration (1) than vanilla HEAT. | Многоцелевая граната. Кумулятивное поведение HEAT из CBC Modern Warfare: небольшая струя + взрыв, пробитие 1. |
+| **Heavy Explosive Round** | 重爆弹。离膛后持续加速，命中前随飞行距离获得最高 +10 穿深（基础 6），命中后引发 APHE 式大威力爆炸。可装引信/灵魂火装置，支持高速弹药。 | Heavy explosive round. Accelerates after leaving the barrel and gains up to +10 penetration with flight distance (base 6), then detonates with a massive APHE-style blast. Fuze + Soul Fire compatible, HV compatible. | Тяжёлый фугасный снаряд. Разгоняется после вылета и получает до +10 пробития с дистанцией (база 6), затем мощный взрыв в стиле APHE. |
+| **Frag Grenade** | 低速破片榴弹。速度极低，30 枚子破片全向散射，碰撞/5 tick 二次引爆大量破片。不可用于高速弹药。 | Low-velocity frag grenade. 30 submunitions, omnidirectional, dual-phase detonation. Not for HV cartridge. | Низкоскоростная осколочная граната. 30 суббоеприпасов, двухфазный подрыв. |
+| **Smoke/Potion Round** | 烟雾/药水弹。无穿甲。空装时产生烟幕云团；装载滞留药水后释放药水云团。Shift 查看已装药水。不可装灵魂火装置。 | Smoke/potion round. No pen. Empty: smokescreen. Loaded with lingering potion: potion cloud. Shift to inspect. | Дымовой/зельевой снаряд. Без пробития. Пустой: дым. С зельем: облако эффектов. |
+| **Soul Fire Device** | 灵魂火装置。与弹药合成，爆炸附加火焰+对 3×3×3 范围内生物造成 25% 最大生命伤害。与 Incendiary Tip 互斥。 | Soul fire device. Craft with ammo: adds fire field + 25% max HP damage in 3×3×3 area. Mutually exclusive with Incendiary Tip. | Устройство адского пламени. Добавляет огонь + 25% макс. HP урона в области 3×3×3. |
+| **Universal Proximity Fuze** | 通用近炸引信。可堆叠，右键打开界面调节近炸距离；对 SABLE 结构、飞行中的导弹、CBC 武器拓展的鱼雷/火箭弹/深水炸弹/炸弹、TAOV 的 TAU 与地狱火近炸起爆。Shift 查看当前设定距离。 | Universal proximity fuze. Stackable; right-click to open the GUI and tune detonation distance. Detonates near SABLE structures, flying missiles, CBC Military Supplement torpedoes/rockets/depth charges/bombs, and TAOV TAU & Hellfire. Shift to inspect current range. | Универсальный неконтактный взрыватель. Настраиваемая дистанция подрыва; срабатывает у SABLE-конструкций, летящих ракет, торпед/ракет/глубинных бомб из CBC Military Supplement и ракет TAU и Hellfire из TAOV. |
+| **High-Velocity Cartridge** | 高速机炮弹药。**初速 2 倍、穿透 2 倍**，支持除破片榴弹外所有弹头。未装弹头时外观为装药弹壳，装弹头后外观为标准弹药。 | High-velocity cartridge. **2x muzzle velocity and 2x penetration.** Accepts all rounds except Frag Grenade. Empty: filled case model; loaded: standard cartridge model. | Высокоскоростной патрон. **2x начальная скорость и 2x бронепробитие.** Принимает все снаряды кроме осколочной гранаты. |
 
 ---
 
-## 三、依赖
+## 弹药数据 / Ammunition Data / Характеристики боеприпасов
 
-**必需**
+| 弹头 | 穿深 | 类型 | 可装引信 | 可装灵魂火 | 高速兼容 |
+|------|------|------|----------|------------|----------|
+| APFSDS | 9 | 动能穿甲 | ❌ | ❌ | ✅ |
+| APHE | 7 | 穿甲高爆 | ✅ | ✅ | ✅ |
+| SAP | 6 | 半穿甲 | ✅ | ✅ | ✅ |
+| Shrapnel | — (24 枚破片 / 0.24 散布) | 破片杀伤 | ✅ | ✅ | ✅ |
+| Thermite | — | 燃烧/挖掘 | ❌ | ✅ | ✅ |
+| Multi-Purpose | 1 (破甲射流) | 破甲/爆炸 | ✅ | ✅ | ✅ |
+| Heavy Explosive | 6 (+最高 10 距离加成) | 穿甲高爆 | ✅ | ✅ | ✅ |
+| Frag Grenade | — (30 枚子破片) | 子母破片 | ❌ | ❌ | ❌ |
+| Smoke/Potion | — | 烟雾/药水 | ✅ | ✅ | ✅ |
 
-| 模组 | 版本 |
-|---|---|
-| Minecraft | 1.21.1 |
-| NeoForge | 21.1.230+（推荐 21.1.248） |
-| Create: Fire Control（火控学） | **1.0.5** |
-| Create | 6.0.10.x |
-| Create: Aeronautics（航空学） | 1.2.1 或 1.3.0–1.3.3 |
-| Sable | 2.0.6.x |
-| GeckoLib | 4.7+ |
-| Mianbao's NewModernWarfare（面包学） | 2.7.1 |
+> **高速机炮弹药：** 弹头速度 ×2 **且穿透 ×2**（表内数值为基础值，装进高速机炮弹药后翻倍；重爆弹按最终有效穿透翻倍）。
+> **HV rounds:** double the speeds **and** the penetration values above (Heavy Explosive doubles its final effective penetration).
+> **Высокоскоростные патроны:** удваивают скорость **и** бронепробитие из таблицы.
 
-**可选**
-
-- CBC / CBC Modern Warfare / CBC Military Supplement（弹药与火炮链）
-- Jade（方块与弹药提示）
-- CC:Tweaked、Sable 蓝图等
-
-> ⚠️ 火控学 1.0.5 与 1.0.4 的接口不兼容，请勿混用。
+**原版对比 / Vanilla comparison:** CBC 的 AP 机炮弹 — 穿深 2、韧性 1，纯动能、无引信、无爆炸（`data/createbigcannons/munition_properties/projectiles/ap_autocannon.json`）。
 
 ---
 
-## 四、安装
+## 高速弹怎么做 / How to make high-velocity rounds
 
-1. 安装 Minecraft 1.21.1 + NeoForge 21.1.230 以上；
-2. 把上述依赖与本模组 `firecontrolcompat-1.80.jar` 一起放进 `mods/`；
-3. **完整重启游戏**（只替换文件不重启，会出现"更新了却没变化"的假象）；
-4. 进入世界后，先在创造栏找「数据链 / 电子战」分节，或直接给火控计算机接上数据链节点。
+1. **老式高速弹壳（2.8fix4 之前就有）：** 机炮弹壳（已装药）+ 2 火药 → 高速机炮弹药（空壳）；再与任意弹头合成 → 高速机炮弹药。
+2. **通用做法（推荐，兼容性最好）：** 先用 CBC 正常流程把我们的弹头装进**机炮弹药**（`createbigcannons:autocannon_cartridge`），再在合成栏里和**火药**一起升级 → 保留原弹壳，只把里面的弹头变成高速弹头。
 
----
+第 2 种的外层物品仍是 `createbigcannons:` 命名空间的机炮弹药，因此**所有只收原版 CBC 弹药的附属机炮**（例如「机械动力：先进火控」控制下的面包军炮）都能装盒、开火，并且照样是 2 倍速度 + 2 倍穿透。
 
-## 五、上手顺序（推荐）
-
-```
-① 放一台火控计算机 + 一台连接显示器，先确认原始火控学工作正常
-② 放入数据链节点，扳手右键设备 → 右键节点，两台设成同频段
-③ 显示器上选择目标 → 发射，确认共享目标出现在另一台设备上
-④ 放干扰吊舱，扳手绑定到计算机；用无线红石/遥控器切 ECM
-⑤ 最后再上重弹/深弹/鱼雷等"末端"，避免一次改太多难定位
-```
+> 装火控的面包机炮时：2.8fix5 起老式高速弹壳也能直接装；如果没生效，请确认 `create_fire_control` 已安装（混入按它的存在门控）。
 
 ---
 
-## 六、常见问题
+## 已删除 / Removed / Удалено
 
-**Q：数据链绑了但没效果？**
-A：① 两台设备是否**同频段**；② 来源端是否有雷达接触（雷达要开着并在扫）；
-③ 显示器建议**在同一台实际开火的设备上绑定**（或让它 4 格内有一台已绑好的兄弟设备）。
-
-**Q：ECM 按 J 没反应？**
-A：1.80 起 ECM **不再用快捷键**。请用无线红石信号 / 遥控器触发；并且**必须先装干扰吊舱**，HUD 才会出现。
-
-**Q：重弹还是直着飞？**
-A：确认是 **1.0.5 的火控学**，并且游戏是完整重启后进入的；旧进程会继续跑旧逻辑。
-
-**Q：换了存档后干扰吊舱失效？**
-A：绑定关系存在存档里，复制建筑或换存档后请重新绑定一次。
+- ~~Smart Fuze 智能引信~~ (v1.09)
+- ~~Fuze Controller 引信控制器~~ (v1.09)
 
 ---
 
-## 七、版本与反馈
+## 依赖 / Dependencies / Зависимости
 
-- 更新日志：[CHANGELOG-1.80.md](CHANGELOG-1.80.md)（本版本）、历史版本见仓库根目录 `CHANGELOG-*.md`
-- 问题反馈：[Issues](https://github.com/QKDream/Create-Fire-Control---Fire-Control-Eye/issues)
-- 许可证：MIT
+- Minecraft 1.21.1
+- NeoForge 21.1+
+- Create Big Cannons 5.11+
+- Create 6.0+
+- Ritchie's Projectile Library 2.1+
+- CBC Modern Warfare 0.0.6+
 
----
+可选 / Optional: SABLE、Vestalihy、CBC Military Supplement、TAOV Weapons（TAU/地狱火）、Create: Fire Control（火控面包机炮弹药兼容）— 通用近炸引信对结构、导弹、鱼雷、火箭弹、深水炸弹、炸弹的近炸功能需要它们。
 
-## 八、关于「电磁空间」
+## 链接 / Links / Ссылки
 
-数据链把多台设备的视野连成一张网，电子对抗在同一个空间里反向致盲，
-敌我识别决定这张网上谁能被信任 —— 三者共用一个"空间"，这就是版本名的含义。
-
-> 旧版说明（CBC 机炮弹药相关）已归档到 [docs/README-CBC机炮弹药（旧版说明）.md](docs/README-CBC机炮弹药（旧版说明）.md)。
+- GitHub: https://github.com/QKDream/Create-Big-Cannon-Autogun-Revolution
+- Releases: https://github.com/QKDream/Create-Big-Cannon-Autogun-Revolution/releases
+- Pages: https://qkdream.github.io/Create-Big-Cannon-Autogun-Revolution/

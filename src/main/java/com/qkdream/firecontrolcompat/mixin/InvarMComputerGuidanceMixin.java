@@ -21,10 +21,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * {@link CannonMissileGuidance#guidedVelocity} 按计算机的 {@code getMeasuredAimOrigin/Direction}
  * 给出的瞄准束飞行；子层里的弹先经 {@code SubLevelPositions} 投影到世界再算。</p>
  */
-@Mixin(targets = "com.vestalihy.entity.InvarMProjectile")
+@Mixin(targets = {"com.vestalihy.entity.InvarMProjectile",
+        "com.vestalihy.entity.InvarMMediumProjectile"})
 public abstract class InvarMComputerGuidanceMixin {
 
     private static long firecontrolcompat$lastLog;
+    private static final java.util.Map<Integer, Long> PROBE_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     @Inject(method = "applyGuidance()V", at = @At("HEAD"), cancellable = true)
     private void firecontrolcompat$steerOnBeam(CallbackInfo ci) {
@@ -35,6 +38,22 @@ public abstract class InvarMComputerGuidanceMixin {
                 return;
             }
             BlockPos scope = firecontrolcompat$scopePos(self);
+            // 无条件探针（每实体每 2 秒一行）：证明 mixin 真的跑到、实际是哪个类、scopePos 读到了什么。
+            try {
+                Long probeAt = PROBE_AT.get(self.getId());
+                long nowProbe = System.currentTimeMillis();
+                if (probeAt == null || nowProbe - probeAt >= 2000L) {
+                    PROBE_AT.put(self.getId(), nowProbe);
+                    boolean controller = scope != null
+                            && level.getBlockEntity(scope) instanceof StabilizerControllerBlockEntity;
+                    FireControlCompat.LOGGER.info(
+                            "firecontrol-bound: guide-probe shell={} cls={} scopePos={} controller={}",
+                            self.getId(), self.getClass().getSimpleName(),
+                            scope == null ? "none" : scope.toShortString(), controller);
+                }
+            } catch (Throwable ignored) {
+                // 探针失败不影响制导
+            }
             if (scope == null) {
                 return;
             }

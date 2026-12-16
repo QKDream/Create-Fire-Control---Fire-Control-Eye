@@ -218,7 +218,9 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             // the config's lists, so a dedicated server skips them instead of failing to resolve a
             // class that does not exist there.
             "CaptureBlockEntityMixin",
-            "CaptureBufferSourceMixin");
+            "CaptureBufferSourceMixin",
+            "RwrCallsignHudMixin",
+            "RwrCallsignMixin");
 
     /** The modelling blocks only exist with the modelling mod. */
     private static final Set<String> YUUSHYA_MIXINS = Set.of(
@@ -405,6 +407,10 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
                 ctrl + "|method:findSeatedGunner"});
         map.put("RwrCallsignMixin", new String[] {
                 "com.hooya.stabilizedturret.client.RadarHudRenderer|method:drawScaledCenteredString"});
+        map.put("RwrCallsignHudMixin", new String[] {
+                "com.hooya.stabilizedturret.client.RwrHud|method:drawContacts",
+                "com.hooya.stabilizedturret.client.RwrHud|method:label",
+                "com.hooya.stabilizedturret.client.ClientRadarState|method:getThreats"});
         map.put("StabilizerBindingCandidatesInvoker", new String[] {
                 "com.hooya.stabilizedturret.content.controller.StabilizerBindingHandler|method:findBindingCandidates"});
         return map;

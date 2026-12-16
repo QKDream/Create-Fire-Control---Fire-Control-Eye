@@ -168,7 +168,8 @@
     "SiloMissileChainMixin",
     "client.ClientRadarStateThreatMixin",
     "client.ClientRadarStateContactsMixin",
-    "client.WirelessRemoteUiProbeMixin"
+    "client.WirelessRemoteUiProbeMixin",
+    "client.RwrCallsignHudMixin"
   ],
   "server": [],
   "injectors": {

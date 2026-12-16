@@ -447,42 +447,70 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
         return true;
     }
 
+    /**
+     * 读 class 字节检查成员，<b>绝不加载目标类</b>。
+     *
+     * <p>Mixin 准备阶段（shouldApplyMixin）一旦用 {@code Class.forName} / {@code loadClass}
+     * 触碰目标类，Mixin 会抛 {@code MixinTargetAlreadyLoadedException}（目标被提前加载）。所以这里
+     * 只通过 ClassLoader 的 {@code getResourceAsStream} 读 {@code .class}，用 ASM 解析方法/字段名，
+     * 递归父类/接口同样按资源字节读。</p>
+     */
     private static boolean upstreamMemberExists(String className, String kind, String member) {
         try {
-            Class<?> type = Class.forName(className, false,
-                    FireControlCompatMixinPlugin.class.getClassLoader());
-            java.util.ArrayDeque<Class<?>> queue = new java.util.ArrayDeque<>();
-            java.util.Set<Class<?>> seen = new java.util.HashSet<>();
-            queue.add(type);
+            ClassLoader loader = FireControlCompatMixinPlugin.class.getClassLoader();
+            java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            queue.add(className.replace('.', '/'));
             while (!queue.isEmpty()) {
-                Class<?> current = queue.poll();
-                if (current == null || !seen.add(current) || current == Object.class) {
+                String internal = queue.poll();
+                if (internal == null || !seen.add(internal)) {
+                    continue;
+                }
+                ClassNode node = readClassNode(loader, internal);
+                if (node == null) {
                     continue;
                 }
                 if ("field".equals(kind)) {
-                    for (java.lang.reflect.Field field : current.getDeclaredFields()) {
-                        if (field.getName().equals(member)) {
+                    for (org.objectweb.asm.tree.FieldNode field : node.fields) {
+                        if (field.name.equals(member)) {
                             return true;
                         }
                     }
                 } else {
-                    for (java.lang.reflect.Method method : current.getDeclaredMethods()) {
-                        if (method.getName().equals(member)) {
+                    for (org.objectweb.asm.tree.MethodNode method : node.methods) {
+                        if (method.name.equals(member)) {
                             return true;
                         }
                     }
                 }
-                if (current.getSuperclass() != null) {
-                    queue.add(current.getSuperclass());
+                if (node.superName != null) {
+                    queue.add(node.superName);
                 }
-                for (Class<?> iface : current.getInterfaces()) {
-                    queue.add(iface);
+                if (node.interfaces != null) {
+                    queue.addAll(node.interfaces);
                 }
             }
         } catch (Throwable ignored) {
-            // 类都找不到：按缺失处理
+            // 读不到字节：按缺失处理
         }
         return false;
+    }
+
+    /** 只读资源字节（不触发类加载）。 */
+    private static ClassNode readClassNode(ClassLoader loader, String internalName) {
+        try (java.io.InputStream in = loader.getResourceAsStream(internalName + ".class")) {
+            if (in == null) {
+                return null;
+            }
+            ClassNode node = new ClassNode();
+            new org.objectweb.asm.ClassReader(in).accept(node,
+                    org.objectweb.asm.ClassReader.SKIP_CODE
+                            | org.objectweb.asm.ClassReader.SKIP_DEBUG
+                            | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+            return node;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @Override
@@ -720,11 +748,11 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
         return false;
     }
 
-    /** True while the named class is on the game's class path. */
+    /** True while the named class is on the game's class path. Reads the resource only — loads nothing. */
     private static boolean classPresent(String className) {
         try {
-            Class.forName(className, false, FireControlCompatMixinPlugin.class.getClassLoader());
-            return true;
+            return FireControlCompatMixinPlugin.class.getClassLoader()
+                    .getResource(className.replace('.', '/') + ".class") != null;
         } catch (Throwable ignored) {
             return false;
         }
@@ -743,8 +771,8 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
         } catch (Throwable ignored) {
         }
         try {
-            Class.forName(probeClass, false, FireControlCompatMixinPlugin.class.getClassLoader());
-            return true;
+            return FireControlCompatMixinPlugin.class.getClassLoader()
+                    .getResource(probeClass.replace('.', '/') + ".class") != null;
         } catch (Throwable ignored) {
             return false;
         }

@@ -358,6 +358,127 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
                 fireControlNamesWeaponOnEnum());
     }
 
+    /**
+     * 上游成员存在性保护表：mixin 简单名 → {@code 类全名|kind:成员名}。
+     *
+     * <p>Mixin 解析 {@code @Invoker/@Accessor/@Shadow/@Redirect} 时找不到成员会抛
+     * {@code InvalidAccessorException} 直接让游戏起不来（1.0.6 的 {@code aimTurretGroups} 就是这样）。
+     * 这里在应用之前按名字检查一遍：缺了就跳过该 mixin，并打一行
+     * {@code compat: upstream-missing api=<成员> version=<上游版本> disabled=<mixin>}。</p>
+     */
+    private static final Map<String, String[]> UPSTREAM_MEMBERS = buildUpstreamMembers();
+
+    private static final Set<String> UPSTREAM_MISSING_WARNED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static Map<String, String[]> buildUpstreamMembers() {
+        String cdn = "com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity";
+        String ctrl = "com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity";
+        Map<String, String[]> map = new java.util.HashMap<>();
+        map.put("ConnectedDisplayManualAimMixin", new String[] {
+                cdn + "|field:manualAimPoint",
+                cdn + "|method:returnBearingsToNeutral"});
+        map.put("ConnectedDisplayScanMixin", new String[] {
+                cdn + "|field:radarRange",
+                cdn + "|field:radarVelocity",
+                cdn + "|method:radarOrigin",
+                cdn + "|method:updateTrackedContacts"});
+        map.put("AutoDefenseGuidanceMixin", new String[] {
+                "com.hooya.stabilizedturret.content.display.AutoDefenseMissileGuidance|method:findEntity"});
+        map.put("FireControlTrailPathMixin", new String[] {
+                "com.hooya.stabilizedturret.client.MissileLongRangeEffects|method:particle"});
+        map.put("MaidFireControlAccessMixin", new String[] {
+                ctrl + "|field:radarLockedSubLevelId",
+                ctrl + "|method:applyAimDirection"});
+        map.put("OpticalLockCompatMixin", new String[] {
+                ctrl + "|field:lockedEntityId", ctrl + "|field:lockedSubLevelId",
+                ctrl + "|field:lastAimSubLevelId", ctrl + "|field:lockAimOffset",
+                ctrl + "|field:opticalLockAcquiredAt", ctrl + "|field:opticalSearchUntil",
+                ctrl + "|field:hasAimTarget", ctrl + "|field:hasAimRay",
+                ctrl + "|field:desiredWorldTarget", ctrl + "|field:lastAimRayOrigin",
+                ctrl + "|field:lastAimRayDirection", ctrl + "|field:opticalSearchHalfTanX",
+                ctrl + "|field:opticalSearchHalfTanY",
+                ctrl + "|method:findLivingTargetOnAimRay", ctrl + "|method:getAimOrigin",
+                ctrl + "|method:ownControlledSubLevelIds",
+                ctrl + "|method:isTargetAtLeastPartlyVisible",
+                ctrl + "|method:resetOpticalOcclusion", ctrl + "|method:hasInputConfigured",
+                ctrl + "|method:findSeatedGunner"});
+        map.put("RwrCallsignMixin", new String[] {
+                "com.hooya.stabilizedturret.client.RadarHudRenderer|method:drawScaledCenteredString"});
+        map.put("StabilizerBindingCandidatesInvoker", new String[] {
+                "com.hooya.stabilizedturret.content.controller.StabilizerBindingHandler|method:findBindingCandidates"});
+        return map;
+    }
+
+    private static boolean upstreamMembersPresent(String mixinName) {
+        String[] required = UPSTREAM_MEMBERS.get(mixinName);
+        if (required == null || required.length == 0) {
+            return true;
+        }
+        for (String item : required) {
+            int bar = item.indexOf('|');
+            if (bar <= 0) {
+                continue;
+            }
+            String className = item.substring(0, bar);
+            String spec = item.substring(bar + 1);
+            int colon = spec.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String kind = spec.substring(0, colon);
+            String member = spec.substring(colon + 1);
+            if (upstreamMemberExists(className, kind, member)) {
+                continue;
+            }
+            if (UPSTREAM_MISSING_WARNED.add(mixinName + ":" + member)) {
+                String version = fireControlVersion();
+                LOGGER.warn("compat: upstream-missing api={} version={} disabled={}",
+                        member, version == null ? "unknown" : version, mixinName);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean upstreamMemberExists(String className, String kind, String member) {
+        try {
+            Class<?> type = Class.forName(className, false,
+                    FireControlCompatMixinPlugin.class.getClassLoader());
+            java.util.ArrayDeque<Class<?>> queue = new java.util.ArrayDeque<>();
+            java.util.Set<Class<?>> seen = new java.util.HashSet<>();
+            queue.add(type);
+            while (!queue.isEmpty()) {
+                Class<?> current = queue.poll();
+                if (current == null || !seen.add(current) || current == Object.class) {
+                    continue;
+                }
+                if ("field".equals(kind)) {
+                    for (java.lang.reflect.Field field : current.getDeclaredFields()) {
+                        if (field.getName().equals(member)) {
+                            return true;
+                        }
+                    }
+                } else {
+                    for (java.lang.reflect.Method method : current.getDeclaredMethods()) {
+                        if (method.getName().equals(member)) {
+                            return true;
+                        }
+                    }
+                }
+                if (current.getSuperclass() != null) {
+                    queue.add(current.getSuperclass());
+                }
+                for (Class<?> iface : current.getInterfaces()) {
+                    queue.add(iface);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 类都找不到：按缺失处理
+        }
+        return false;
+    }
+
     @Override
     public String getRefMapperConfig() {
         return null;
@@ -383,6 +504,10 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             return false;
         }
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        // 上游成员存在性保护：@Invoker/@Accessor/@Shadow 缺一个就跳过整个 mixin（不崩，只打一行 warn）。
+        if (!upstreamMembersPresent(name)) {
+            return false;
+        }
         if (CLIENT_ONLY_MIXINS.contains(name)) {
             return clientSide();
         }

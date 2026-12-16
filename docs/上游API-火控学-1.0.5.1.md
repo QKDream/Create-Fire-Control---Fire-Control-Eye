@@ -873,3 +873,23 @@
 ---
 
 共 31 个类 / 702 条方法签名 / 9 个功能域；统计口径：javap 实读 + 源码检索。
+
+## 1.0.6 差异（2026-12 玩家崩溃取证）
+
+1.0.6 的 `ConnectedDisplayBlockEntity` 不再有 `aimTurretGroups(Lnet/minecraft/world/phys/Vec3;)V`。
+1.0.5.1 里它的签名是 `private void aimTurretGroups(net.minecraft.world.phys.Vec3)`（另有两个同名的重载
+`aimTurretGroups(Contact, boolean)` 与 `aimTurretGroups(Contact, Vec3, boolean)`），`returnBearingsToNeutral()V` 也存在。
+1.0.6 上 Maven 织入时 `@Invoker("aimTurretGroups")` 抛 `InvalidAccessorException`，整包无法启动。
+
+处理（1.801+）：
+- `FireControlCompatMixinPlugin` 增加"上游成员存在性保护"表（`UPSTREAM_MEMBERS`）：在 `shouldApplyMixin` 里按名字检查
+  目标类上的方法与字段（沿父类/接口查找）。缺任一个 ⇒ **跳过整个 mixin**，只打一行
+  `compat: upstream-missing api=<成员> version=<上游版本> disabled=<Mixin 简单名>`（同一成员只打一次）。
+- 被保护的对象：`ConnectedDisplayManualAimMixin`（aimTurretGroups / returnBearingsToNeutral / manualAimPoint）、
+  `ConnectedDisplayScanMixin`（radarRange / radarVelocity / radarOrigin / updateTrackedContacts）、
+  `AutoDefenseGuidanceMixin`（findEntity）、`FireControlTrailPathMixin`（particle）、
+  `MaidFireControlAccessMixin`（radarLockedSubLevelId / applyAimDirection）、
+  `OpticalLockCompatMixin`（13 个 @Accessor 字段 + 7 个 @Invoker 方法）、
+  `RwrCallsignMixin`（drawScaledCenteredString）、`StabilizerBindingCandidatesInvoker`（findBindingCandidates）。
+- 其余 `@Inject/@Redirect` 仍为 `require = 0`（`mixins.json` 里 `injectors.defaultRequire=0`），找不到目标注入点只跳过不报错。
+- 结论：在 1.0.6 上不再崩溃；对应功能在没有该 API 的上游版本上自动停用。

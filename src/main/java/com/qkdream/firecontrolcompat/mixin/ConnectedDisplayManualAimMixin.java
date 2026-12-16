@@ -1,10 +1,9 @@
 package com.qkdream.firecontrolcompat.mixin;
 
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
+import com.qkdream.firecontrolcompat.FireControlCompat;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -15,24 +14,16 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * for the CANNON weapon category; for AIR_DEFENSE it falls through to
  * {@code returnBearingsToNeutral} and the turrets ignore the manual point.
  *
- * <p>Injected at the third {@code returnBearingsToNeutral} call inside
- * {@code serverTick}, which is the no-contact fallback path reached after
- * {@code engageFixedCannonPoint} already handled the CANNON case and
- * returned. At that bytecode location {@code manualAimPoint != null} means
- * the weapon category is not CANNON, so the only missing behaviour is
- * rotating the turret groups towards the indicated point.
+ * <p>1.0.5.1：{@code aimTurretGroups(Vec3)}；1.0.6 改成
+ * {@code aimTurretGroups(Contact, Vec3, boolean, boolean, boolean)}（旧签名被删，@Invoker 会抛
+ * InvalidAccessorException）。所以这里不再用 @Invoker/@Shadow，全部走反射：
+ * 先试旧签名、再试新签名，两者都没有就只回中位、并打一行
+ * {@code compat: upstream-missing api=aimTurretGroups version=<…> disabled=display-manual-aim}。</p>
  */
 @Mixin(ConnectedDisplayBlockEntity.class)
 public abstract class ConnectedDisplayManualAimMixin {
 
-    @Shadow
-    private Vec3 manualAimPoint;
-
-    @Invoker("aimTurretGroups")
-    public abstract void invokeAimTurretGroups(Vec3 point);
-
-    @Invoker("returnBearingsToNeutral")
-    public abstract void invokeReturnBearingsToNeutral();
+    private static long firecontrolcompat$lastWarn;
 
     @Redirect(
             method = "serverTick",
@@ -40,14 +31,100 @@ public abstract class ConnectedDisplayManualAimMixin {
                     value = "INVOKE",
                     target = "Lcom/hooya/stabilizedturret/content/display/ConnectedDisplayBlockEntity;returnBearingsToNeutral()V",
                     ordinal = 2
-            )
+            ),
+            require = 0
     )
     private void firecontrolcompat$manualAimDrivesTurretGroups(ConnectedDisplayBlockEntity instance) {
-        Vec3 point = this.manualAimPoint;
-        if (point != null) {
-            this.invokeAimTurretGroups(point);
-        } else {
-            this.invokeReturnBearingsToNeutral();
+        Vec3 point = firecontrolcompat$manualAimPoint(instance);
+        if (point != null && firecontrolcompat$aimTurretGroups(instance, point)) {
+            return;
         }
+        firecontrolcompat$returnBearingsToNeutral(instance);
+    }
+
+    private static Vec3 firecontrolcompat$manualAimPoint(ConnectedDisplayBlockEntity instance) {
+        try {
+            java.lang.reflect.Field field = ConnectedDisplayBlockEntity.class
+                    .getDeclaredField("manualAimPoint");
+            field.setAccessible(true);
+            Object value = field.get(instance);
+            return value instanceof Vec3 vec ? vec : null;
+        } catch (Throwable ignored) {
+            firecontrolcompat$warn("manualAimPoint");
+            return null;
+        }
+    }
+
+    /** 1.0.5.1 的 aimTurretGroups(Vec3) 或 1.0.6 的 aimTurretGroups(Contact, Vec3, boolean, boolean, boolean)。 */
+    private static boolean firecontrolcompat$aimTurretGroups(ConnectedDisplayBlockEntity instance,
+            Vec3 point) {
+        try {
+            java.lang.reflect.Method legacy;
+            try {
+                legacy = ConnectedDisplayBlockEntity.class.getDeclaredMethod("aimTurretGroups",
+                        Vec3.class);
+            } catch (NoSuchMethodException missing) {
+                legacy = null;
+            }
+            if (legacy != null) {
+                legacy.setAccessible(true);
+                legacy.invoke(instance, point);
+                return true;
+            }
+            Class<?> contactClass = Class.forName(
+                    "com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity$Contact");
+            java.lang.reflect.Method modern = ConnectedDisplayBlockEntity.class.getDeclaredMethod(
+                    "aimTurretGroups", contactClass, Vec3.class, boolean.class, boolean.class,
+                    boolean.class);
+            modern.setAccessible(true);
+            modern.invoke(instance, null, point, true, false, false);
+            return true;
+        } catch (Throwable ignored) {
+            firecontrolcompat$warn("aimTurretGroups");
+            return false;
+        }
+    }
+
+    private static void firecontrolcompat$returnBearingsToNeutral(
+            ConnectedDisplayBlockEntity instance) {
+        try {
+            java.lang.reflect.Method method = ConnectedDisplayBlockEntity.class
+                    .getDeclaredMethod("returnBearingsToNeutral");
+            method.setAccessible(true);
+            method.invoke(instance);
+        } catch (Throwable ignored) {
+            firecontrolcompat$warn("returnBearingsToNeutral");
+        }
+    }
+
+    private static void firecontrolcompat$warn(String api) {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - firecontrolcompat$lastWarn < 60000L) {
+                return;
+            }
+            firecontrolcompat$lastWarn = now;
+            FireControlCompat.LOGGER.warn(
+                    "compat: upstream-missing api={} version={} disabled=display-manual-aim",
+                    api, firecontrolcompat$version());
+        } catch (Throwable ignored) {
+            // 判据失败不影响
+        }
+    }
+
+    private static String firecontrolcompat$version() {
+        try {
+            net.neoforged.fml.loading.LoadingModList loading =
+                    net.neoforged.fml.loading.FMLLoader.getLoadingModList();
+            if (loading != null) {
+                net.neoforged.neoforgespi.language.IModFileInfo info =
+                        loading.getModFileById("create_fire_control");
+                if (info != null) {
+                    return info.versionString();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "unknown";
     }
 }

@@ -108,7 +108,6 @@
     "SonarBindingHandlerMixin",
     "TorpedoTubeBindingHandlerMixin",
     "StabilizerBindingCandidatesMixin",
-    "StabilizerBindingCandidatesInvoker",
     "DatalinkBindingHandlerMixin",
     "ControllerNameStatusMixin",
     "RwrThreatFilterMixin",

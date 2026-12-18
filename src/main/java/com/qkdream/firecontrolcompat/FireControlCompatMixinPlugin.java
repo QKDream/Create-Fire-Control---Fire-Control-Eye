@@ -322,7 +322,6 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             // 火控学缺席时混入层解析不了 ⇒ 跟着火控学的存在一起开关。
             // 注意：这条**不**占用上游任何 BindingSlot（不用 FORWARD_INDICATOR），
             // 只是在 HEAD 处把"右键数据链节点"这一下接过来，见 DatalinkBinding。
-            "StabilizerBindingCandidatesInvoker",
             "DatalinkBindingHandlerMixin",
             // 连接显示器的发导弹入口探针（只读）：显示器最终调到
             // MianbaoAirDefenseCompat.fireOne(Level, BindingRef)，而我们已经挂钩了那个两参重载，
@@ -379,19 +378,19 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
         Map<String, String[]> map = new java.util.HashMap<>();
         map.put("ConnectedDisplayManualAimMixin", new String[] {
                 cdn + "|field:manualAimPoint",
-                cdn + "|method:returnBearingsToNeutral"});
+                cdn + "|method:returnBearingsToNeutral#0"});
         map.put("ConnectedDisplayScanMixin", new String[] {
                 cdn + "|field:radarRange",
                 cdn + "|field:radarVelocity",
-                cdn + "|method:radarOrigin",
-                cdn + "|method:updateTrackedContacts"});
+                cdn + "|method:radarOrigin#0",
+                cdn + "|method:updateTrackedContacts#4"});
         map.put("AutoDefenseGuidanceMixin", new String[] {
-                "com.hooya.stabilizedturret.content.display.AutoDefenseMissileGuidance|method:findEntity"});
+                "com.hooya.stabilizedturret.content.display.AutoDefenseMissileGuidance|method:findEntity#2"});
         map.put("FireControlTrailPathMixin", new String[] {
-                "com.hooya.stabilizedturret.client.MissileLongRangeEffects|method:particle"});
+                "com.hooya.stabilizedturret.client.MissileLongRangeEffects|method:particle#1"});
         map.put("MaidFireControlAccessMixin", new String[] {
                 ctrl + "|field:radarLockedSubLevelId",
-                ctrl + "|method:applyAimDirection"});
+                ctrl + "|method:applyAimDirection#0"});
         map.put("OpticalLockCompatMixin", new String[] {
                 ctrl + "|field:lockedEntityId", ctrl + "|field:lockedSubLevelId",
                 ctrl + "|field:lastAimSubLevelId", ctrl + "|field:lockAimOffset",
@@ -400,19 +399,17 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
                 ctrl + "|field:desiredWorldTarget", ctrl + "|field:lastAimRayOrigin",
                 ctrl + "|field:lastAimRayDirection", ctrl + "|field:opticalSearchHalfTanX",
                 ctrl + "|field:opticalSearchHalfTanY",
-                ctrl + "|method:findLivingTargetOnAimRay", ctrl + "|method:getAimOrigin",
-                ctrl + "|method:ownControlledSubLevelIds",
-                ctrl + "|method:isTargetAtLeastPartlyVisible",
-                ctrl + "|method:resetOpticalOcclusion", ctrl + "|method:hasInputConfigured",
-                ctrl + "|method:findSeatedGunner"});
+                ctrl + "|method:findLivingTargetOnAimRay#1", ctrl + "|method:getAimOrigin#0",
+                ctrl + "|method:ownControlledSubLevelIds#0",
+                ctrl + "|method:isTargetAtLeastPartlyVisible#5",
+                ctrl + "|method:resetOpticalOcclusion#0", ctrl + "|method:hasInputConfigured#1",
+                ctrl + "|method:findSeatedGunner#0"});
         map.put("RwrCallsignMixin", new String[] {
-                "com.hooya.stabilizedturret.client.RadarHudRenderer|method:drawScaledCenteredString"});
+                "com.hooya.stabilizedturret.client.RadarHudRenderer|method:drawScaledCenteredString#7"});
         map.put("RwrCallsignHudMixin", new String[] {
-                "com.hooya.stabilizedturret.client.RwrHud|method:drawContacts",
-                "com.hooya.stabilizedturret.client.RwrHud|method:label",
-                "com.hooya.stabilizedturret.client.ClientRadarState|method:getThreats"});
-        map.put("StabilizerBindingCandidatesInvoker", new String[] {
-                "com.hooya.stabilizedturret.content.controller.StabilizerBindingHandler|method:findBindingCandidates"});
+                "com.hooya.stabilizedturret.client.RwrHud|method:drawContacts#4",
+                "com.hooya.stabilizedturret.client.RwrHud|method:label#4",
+                "com.hooya.stabilizedturret.client.ClientRadarState|method:getThreats#0"});
         return map;
     }
 
@@ -434,7 +431,17 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
             }
             String kind = spec.substring(0, colon);
             String member = spec.substring(colon + 1);
-            if (upstreamMemberExists(className, kind, member)) {
+            int arity = -1;
+            int hash = member.indexOf('#');
+            if (hash > 0) {
+                try {
+                    arity = Integer.parseInt(member.substring(hash + 1));
+                } catch (NumberFormatException ignored) {
+                    arity = -1;
+                }
+                member = member.substring(0, hash);
+            }
+            if (upstreamMemberExists(className, kind, member, arity)) {
                 continue;
             }
             if (UPSTREAM_MISSING_WARNED.add(mixinName + ":" + member)) {
@@ -455,7 +462,8 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
      * 只通过 ClassLoader 的 {@code getResourceAsStream} 读 {@code .class}，用 ASM 解析方法/字段名，
      * 递归父类/接口同样按资源字节读。</p>
      */
-    private static boolean upstreamMemberExists(String className, String kind, String member) {
+    private static boolean upstreamMemberExists(String className, String kind, String member,
+            int arity) {
         try {
             ClassLoader loader = FireControlCompatMixinPlugin.class.getClassLoader();
             java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
@@ -478,7 +486,10 @@ public final class FireControlCompatMixinPlugin implements IMixinConfigPlugin {
                     }
                 } else {
                     for (org.objectweb.asm.tree.MethodNode method : node.methods) {
-                        if (method.name.equals(member)) {
+                        if (!method.name.equals(member)) {
+                            continue;
+                        }
+                        if (arity < 0 || org.objectweb.asm.Type.getArgumentTypes(method.desc).length == arity) {
                             return true;
                         }
                     }

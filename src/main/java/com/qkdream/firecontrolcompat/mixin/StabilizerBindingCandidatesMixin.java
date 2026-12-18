@@ -35,6 +35,29 @@ public abstract class StabilizerBindingCandidatesMixin {
             Set<?> boundTargets,
             boolean cannonMountsOnly,
             CallbackInfoReturnable<List<BindingSessionPayload.Candidate>> cir) {
+        firecontrolcompat$merge(level, sourcePos, cannonMountsOnly, cir);
+    }
+
+    /** 1.0.6：findBindingCandidates(Level, BlockPos, Set, boolean loader, boolean mz)。 */
+    @Inject(
+            method = "findBindingCandidates(Lnet/minecraft/world/level/Level;"
+                    + "Lnet/minecraft/core/BlockPos;Ljava/util/Set;ZZ)Ljava/util/List;",
+            at = @At("RETURN"),
+            cancellable = true,
+            require = 0)
+    private static void firecontrolcompat$addSonarCandidates106(
+            Level level,
+            BlockPos sourcePos,
+            Set<?> boundTargets,
+            boolean loader,
+            boolean mz,
+            CallbackInfoReturnable<List<BindingSessionPayload.Candidate>> cir) {
+        firecontrolcompat$merge(level, sourcePos, loader && !mz, cir);
+    }
+
+    private static void firecontrolcompat$merge(Level level, BlockPos sourcePos,
+            boolean cannonMountsOnly,
+            CallbackInfoReturnable<List<BindingSessionPayload.Candidate>> cir) {
         if (cannonMountsOnly) {
             return;
         }
